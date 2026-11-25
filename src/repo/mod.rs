@@ -26,6 +26,7 @@ use crate::git::{
     self, Commit, CommitDetail, Identity, InProgress, Refs, Remote, Stash, StatusFile, WorkStatus,
     Worktree,
 };
+use crate::gitflow;
 use crate::graph::{self, Graph};
 use crate::icons;
 use crate::settings::Settings;
@@ -85,6 +86,7 @@ struct Loaded {
     stashes: Vec<Stash>,
     remotes: Vec<Remote>,
     identity: Identity,
+    gitflow: gitflow::Config,
     /// How many commits were asked for (more exist when that many came back).
     requested: usize,
 }
@@ -440,6 +442,7 @@ pub struct RepoTab {
     stashes: Vec<Stash>,
     remotes: Vec<Remote>,
     identity: Identity,
+    gitflow: gitflow::Config,
     forge: Option<Forge>,
     prs: Vec<PullRequest>,
     pr_error: Option<String>,
@@ -546,6 +549,7 @@ impl RepoTab {
             stashes: Vec::new(),
             remotes: Vec::new(),
             identity: Identity::default(),
+            gitflow: gitflow::Config::default(),
             forge: None,
             prs: Vec::new(),
             pr_error: None,
@@ -632,6 +636,8 @@ impl RepoTab {
                 let stashes = git::stashes(&path).unwrap_or_default();
                 let remotes = git::remotes(&path).unwrap_or_default();
                 let identity = git::identity(&path);
+                let locals: Vec<String> = refs.local.iter().map(|b| b.name.clone()).collect();
+                let gitflow = gitflow::config(&path, &locals);
                 Ok(Box::new(Loaded {
                     refs,
                     history,
@@ -640,6 +646,7 @@ impl RepoTab {
                     stashes,
                     remotes,
                     identity,
+                    gitflow,
                     requested: count,
                 }))
             })())
@@ -1780,6 +1787,7 @@ impl RepoTab {
                         self.stash_view =
                             viewed.and_then(|h| self.stashes.iter().position(|s| s.hash == h));
                         self.identity = loaded.identity;
+                        self.gitflow = loaded.gitflow;
                         let forge = forge::detect(&loaded.remotes);
                         self.remotes = loaded.remotes;
                         if forge != self.forge {
