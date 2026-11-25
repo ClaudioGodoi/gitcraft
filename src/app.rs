@@ -621,7 +621,7 @@ impl App {
         let mut switch_to = None;
         let mut manage = false;
         ui.horizontal(|ui| {
-            if !self.settings.workspaces.is_empty() {
+            {
                 ui.allocate_ui_with_layout(
                     vec2(240.0, TAB_H),
                     egui::Layout::left_to_right(egui::Align::Center),
@@ -952,6 +952,17 @@ impl App {
             return;
         }
         if manage {
+            let ctx = ui.ctx().clone();
+            if self.settings.workspaces.is_empty() {
+                let id = workspace::next_id(&self.settings.workspaces);
+                self.settings.workspaces.push(Workspace {
+                    id,
+                    name: "Work".to_owned(),
+                    ..Default::default()
+                });
+                self.settings.set(&ctx);
+            }
+            crate::settings::show_profiles(&ctx);
             self.open_settings();
             return;
         }
@@ -1005,7 +1016,12 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button("Manage profiles…").clicked() {
+                let label = if self.settings.workspaces.is_empty() {
+                    "Create a profile…"
+                } else {
+                    "Manage profiles…"
+                };
+                if ui.button(label).clicked() {
                     *manage = true;
                 }
             });

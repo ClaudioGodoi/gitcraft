@@ -122,6 +122,11 @@ impl Default for CodeTheme {
     }
 }
 
+/// Makes the settings page scroll to its PROFILES section next time it's drawn.
+pub fn show_profiles(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("gitcraft-show-profiles"), true));
+}
+
 fn id() -> egui::Id {
     egui::Id::new("gitcraft-settings")
 }
@@ -312,6 +317,13 @@ impl Settings {
     /// GitHub account and environment.
     fn workspaces_ui(&mut self, ui: &mut Ui, section: &dyn Fn(&mut Ui, &str)) {
         let t = Tokens::get(ui.ctx());
+        let scroll_id = egui::Id::new("gitcraft-show-profiles");
+        if ui
+            .data_mut(|d| d.remove_temp::<bool>(scroll_id))
+            .unwrap_or(false)
+        {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
         section(ui, "PROFILES");
         ui.label(
             RichText::new(
