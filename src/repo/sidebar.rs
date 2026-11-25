@@ -1278,9 +1278,35 @@ impl RepoTab {
             } else {
                 kind.label()
             };
-            let r = plain_row(ui, kind.icon(), &b.name, sub)
-                .on_hover_text("Double-click to check out; right-click to finish");
-            if r.double_clicked() && !b.is_head && idle {
+            let r =
+                plain_row(ui, kind.icon(), &b.name, sub).on_hover_text("Double-click to check out");
+            // A Finish button at the row's end while the pointer is on it.
+            let mut finish = false;
+            if ui.rect_contains_pointer(r.rect) {
+                let t = Tokens::get(ui.ctx());
+                let bt = Rect::from_center_size(
+                    pos2(r.rect.right() - 36.0, r.rect.center().y),
+                    vec2(56.0, 20.0),
+                );
+                let br = ui
+                    .interact(bt, r.id.with("finish"), Sense::click())
+                    .on_hover_text(format!("Finish {} {}", kind.label(), b.name));
+                let fill = if br.hovered() { t.accent } else { t.pressed };
+                ui.painter().rect_filled(bt, t.radius_sm, fill);
+                ui.painter().text(
+                    bt.center(),
+                    Align2::CENTER_CENTER,
+                    "Finish",
+                    egui::FontId::proportional(11.5),
+                    if br.hovered() { t.accent_text } else { t.text },
+                );
+                finish = br.clicked();
+            }
+            if finish {
+                if idle && let Some((kind, name)) = flow.classify(&b.name) {
+                    acts.push(Action::Dialog(self.gitflow_finish(kind, name)));
+                }
+            } else if r.double_clicked() && !b.is_head && idle {
                 acts.push(Action::Checkout(b.name.clone()));
             } else if r.clicked() {
                 acts.push(Action::SelectHash(b.target.clone()));
@@ -1328,5 +1354,54 @@ impl RepoTab {
             ops,
             Some(("Keep the branch".to_owned(), keep)),
         )
+    }
+}
+
+impl RepoTab {
+    /// The toolbar's Flow menu: start a feature / release / hotfix, finish the current one.
+    pub(super) fn flow_menu(&self, ui: &mut Ui, acts: &mut Vec<Action>, idle: bool) {
+        let flow = &self.gitflow;
+        let b = icons::tool_button(ui, "git-merge", "Flow", idle)
+            .on_hover_text("Git flow: start or finish feature, release and hotfix branches");
+        egui::Popup::menu(&b)
+            .style(crate::theme::menu_style)
+            .show(|ui| {
+                if !flow.initialized {
+                    if ui.button("Set up git flow…").clicked() {
+                        acts.push(Action::Dialog(Dialog::GitflowInit {
+                            config: flow.clone(),
+                        }));
+                    }
+                    return;
+                }
+                for kind in Kind::ALL {
+                    if ui.button(format!("Start {}…", kind.label())).clicked() {
+                        acts.push(Action::Dialog(Dialog::gitflow_start(kind)));
+                    }
+                }
+                let open: Vec<(Kind, &str)> = self
+                    .refs
+                    .local
+                    .iter()
+                    .filter_map(|b| flow.classify(&b.name))
+                    .collect();
+                if !open.is_empty() {
+                    ui.separator();
+                    for (kind, name) in open {
+                        if ui
+                            .button(format!("Finish {} {name}…", kind.label()))
+                            .clicked()
+                        {
+                            acts.push(Action::Dialog(self.gitflow_finish(kind, name)));
+                        }
+                    }
+                }
+                ui.separator();
+                if ui.button("Git flow settings…").clicked() {
+                    acts.push(Action::Dialog(Dialog::GitflowInit {
+                        config: flow.clone(),
+                    }));
+                }
+            });
     }
 }

@@ -2634,6 +2634,7 @@ impl RepoTab {
             {
                 acts.push(Action::Dialog(Dialog::stash()));
             }
+            self.flow_menu(ui, acts, idle);
             let terminal = icons::tool_button(ui, "square-terminal", "Terminal", true)
                 .on_hover_text("Terminal in the repository folder");
             if self.terminal_open {
@@ -2678,6 +2679,23 @@ impl RepoTab {
                 Some(branch) => {
                     icons::inline(ui, "git-branch", 14.0, t.text_dim);
                     ui.label(egui::RichText::new(branch).font(crate::theme::medium(12.5)));
+                    // On a flow branch: finishing it is one click away.
+                    if let Some((kind, name)) = self.gitflow.classify(branch) {
+                        ui.add_space(6.0);
+                        if widgets::primary_button(
+                            ui,
+                            &format!("Finish {}", kind.label()),
+                            idle,
+                            0.0,
+                        )
+                        .on_hover_text(format!(
+                            "Merge {branch} where git flow puts it, and delete it"
+                        ))
+                        .clicked()
+                        {
+                            acts.push(Action::Dialog(self.gitflow_finish(kind, name)));
+                        }
+                    }
                 }
                 None if self.refs.head.is_empty() => {
                     ui.label(egui::RichText::new("No commits yet").color(t.text_dim));
