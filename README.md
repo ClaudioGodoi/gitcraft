@@ -18,6 +18,10 @@ so your config, credentials and hooks apply as usual.
 - Browser-like tabs, one per repository (Ctrl+T, Ctrl+W, middle-click; Ctrl+Shift+T reopens the
   one closed last). Open tabs, recents, theme and settings are remembered.
 - Changes made elsewhere (editor, terminal) show up by themselves: the folder is watched.
+- Profiles (the button left of the tabs): work, a client, personal… each with its own open tabs
+  and recent repositories, and optionally a projects folder (clones go there, the start page
+  lists its repositories), a commit identity, a `gh` account and environment variables for git,
+  `gh` and the terminal. Set up in Settings › Profiles.
 
 **Graph**
 
@@ -75,6 +79,10 @@ so your config, credentials and hooks apply as usual.
 - Pull / merge requests of GitHub (through `gh`) or GitLab (through `glab`): list, open in the
   browser, check out, create from a branch.
 - Tags: create (light or annotated, optionally pushed), push, delete locally or on the remote.
+- Git flow, without git-flow installed: set it up (the same `gitflow.*` config git-flow uses, so
+  both work on a repository), then start and finish feature, release and hotfix branches from
+  the _Flow_ menu in the toolbar, the GIT FLOW section on the left or a branch's menu. Finishing
+  lists the git commands it will run before running them.
 
 **Changes and commits** (right)
 
@@ -88,6 +96,10 @@ so your config, credentials and hooks apply as usual.
 - Commit box (Ctrl+Enter; with nothing staged it stages everything), _Amend last commit_
   (warns when the commit is already pushed), the identity you commit as, and saved identities to
   switch a repository to.
+- Commit messages by a coding assistant installed on your machine (Claude Code or Codex,
+  signed in with their own account): _AI message_ in the commit box writes one for the staged
+  changes, following the rules you give in Settings › AI (a profile can have its own). A
+  commit's details have _Explain with…_ for a short explanation of what it changes.
 - Undo / redo (Ctrl+Z / Ctrl+Y) of commits, amends, merges, rebases, pulls, resets,
   cherry-picks, reverts, checkouts, branch create / rename / delete, tags and stashes.
 
@@ -224,6 +236,9 @@ was made this way, on a demo repository.
 | `src/repo/file_view.rs`  | a file's history and blame                                                         |
 | `src/repo/dialogs.rs`    | branch, tag, stash, remote, worktree, pull request and confirm dialogs             |
 | `src/repo/widgets.rs`    | shared painted widgets (panel headers, file rows, avatars, tabs)                   |
+| `src/gitflow.rs`         | git flow: its config, and the commands that start and finish branches              |
+| `src/workspace.rs`       | profiles: their settings, and what the processes they start are given              |
+| `src/ai.rs`              | commit messages and explanations by `claude` or `codex`                            |
 | `src/app.rs`             | window shell: tabs, start page, cloning, palette, settings, toasts                 |
 
 Assets and their licences: [ATTRIBUTION.md](ATTRIBUTION.md).
