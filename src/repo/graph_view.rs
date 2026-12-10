@@ -242,6 +242,18 @@ impl RepoTab {
             .id_salt("graph_scroll")
             .auto_shrink(false);
         let offset_id = ui.id().with("graph_offset");
+        let to_top_id = ui.id().with("graph_to_top");
+        // Home: back to the newest commits, like the floating button.
+        if !ui.ctx().egui_wants_keyboard_input()
+            && self.dialog.is_none()
+            && ui.input(|i| i.key_pressed(Key::Home))
+        {
+            ui.data_mut(|d| d.insert_temp(to_top_id, true));
+        }
+        let to_top = ui.data_mut(|d| d.remove_temp::<bool>(to_top_id)).unwrap_or(false);
+        if to_top {
+            self.scroll_to = None;
+        }
         if let Some(row) = self.scroll_to.take() {
             let view_h = ui.available_height();
             let top = row as f32 * ROW_PITCH;
@@ -258,6 +270,16 @@ impl RepoTab {
         let now = git::now();
         let total = self.commits.len() + usize::from(self.has_more);
         let out = scroll.show_rows(ui, ROW_PITCH, total, |ui, range| {
+            if to_top {
+                let offset = ui.data(|d| d.get_temp::<f32>(offset_id)).unwrap_or(0.0);
+                ui.scroll_with_delta_animation(
+                    vec2(0.0, offset),
+                    egui::style::ScrollAnimation::new(
+                        offset.max(1.0) * 3.0,
+                        egui::Rangef::new(0.15, 0.35),
+                    ),
+                );
+            }
             // Near the end: fetch the next page of history.
             if range.end + 40 >= self.commits.len() && self.has_more && !self.loading_more {
                 acts.push(Action::LoadMore);
@@ -320,6 +342,10 @@ impl RepoTab {
             }
         });
         ui.data_mut(|d| d.insert_temp(offset_id, out.state.offset.y));
+        if back_to_top_button(ui, out.inner_rect, out.state.offset.y) {
+            ui.data_mut(|d| d.insert_temp(to_top_id, true));
+            ui.ctx().request_repaint();
+        }
     }
 
     /// Compares two rows of the graph, the older one first; the changes row stands for the
@@ -1295,6 +1321,44 @@ enum BadgeKind {
 }
 
 /// Where a row remembers which branch pill was right-clicked, for its menu.
+/// A round "back to top" button floating over the bottom-right corner of the commit list.
+/// It fades in once the list is scrolled down more than a screen. True when clicked.
+fn back_to_top_button(ui: &mut Ui, view: Rect, offset: f32) -> bool {
+    const SIZE: f32 = 32.0;
+    let t = Tokens::get(ui.ctx());
+    let id = ui.id().with("graph_back_to_top");
+    let shown = offset > view.height().max(ROW_PITCH * 10.0);
+    let opacity = ui.ctx().animate_bool_with_time(id, shown, 0.18);
+    if opacity <= 0.0 {
+        return false;
+    }
+    // Clear of the scroll bar, and slides up a little as it fades in.
+    let center = pos2(
+        view.right() - 22.0 - SIZE / 2.0,
+        view.bottom() - 18.0 - SIZE / 2.0 + (1.0 - opacity) * 8.0,
+    );
+    let rect = Rect::from_center_size(center, vec2(SIZE, SIZE));
+    let sense = if shown { Sense::click() } else { Sense::hover() };
+    let resp = ui
+        .interact(rect, id, sense)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = shown && resp.hovered();
+    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), hovered, 0.12);
+    let fade = |c: Color32| c.gamma_multiply(opacity);
+    let p = ui.painter().clone();
+    p.circle_filled(center + vec2(0.0, 1.5), SIZE / 2.0 + 1.0, fade(t.shadow));
+    let fill = egui::lerp(egui::Rgba::from(t.chrome)..=egui::Rgba::from(t.hover), hover);
+    p.circle(
+        center,
+        SIZE / 2.0,
+        fade(Color32::from(fill)),
+        Stroke::new(1.0, fade(t.separator)),
+    );
+    let tint = egui::lerp(egui::Rgba::from(t.icon)..=egui::Rgba::from(t.text), hover);
+    icons::paint(ui, rect, "chevron-up", 17.0, fade(Color32::from(tint)));
+    shown && resp.on_hover_text("Back to top (Home)").clicked()
+}
+
 fn pill_menu_id(hash: &str) -> egui::Id {
     egui::Id::new(("pill_menu", hash))
 }
