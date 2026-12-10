@@ -22,6 +22,9 @@ so your config, credentials and hooks apply as usual.
   and recent repositories, and optionally a projects folder (clones go there, the start page
   lists its repositories), a commit identity, a `gh` account and environment variables for git,
   `gh` and the terminal. Set up in Settings › Profiles.
+- On GNOME (Wayland) the window buttons sit in the tab strip, on the side GNOME's
+  `button-layout` puts them (GNOME Tweaks › Window Titlebars); the strip moves the window.
+  `GITCRAFT_SYSTEM_TITLEBAR=1` keeps the plain title bar instead.
 
 **Graph**
 

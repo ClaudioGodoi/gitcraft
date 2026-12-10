@@ -21,3 +21,4 @@ mod theme;
 mod update;
 mod vscode;
 mod workspace;
+pub mod window_controls;
