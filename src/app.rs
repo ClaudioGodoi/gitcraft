@@ -1838,7 +1838,8 @@ impl App {
             .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 70.0));
         let resp = area.show(ctx, |ui| {
             frame.show(ui, |ui| {
-                ui.set_width(560.0);
+                // Wider on big windows: branch names make for long commands.
+                ui.set_width((ctx.content_rect().width() * 0.55).clamp(560.0, 820.0));
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut palette.query)
                         .hint_text("Type a command or a branch…")
@@ -1871,20 +1872,30 @@ impl App {
                             } else if r.hovered() {
                                 ui.painter().rect_filled(rect, t.radius_sm, t.hover);
                             }
-                            ui.painter().text(
-                                pos2(rect.left() + 10.0, rect.center().y),
-                                Align2::LEFT_CENTER,
-                                label,
-                                egui::FontId::proportional(13.0),
-                                t.text,
-                            );
-                            ui.painter().text(
+                            let hint_rect = ui.painter().text(
                                 pos2(rect.right() - 10.0, rect.center().y),
                                 Align2::RIGHT_CENTER,
                                 hint,
                                 egui::FontId::proportional(11.0),
                                 t.text_faint,
                             );
+                            // The label ends with "…" short of the hint instead of running
+                            // under it; the whole text shows on hover.
+                            let max_w = hint_rect.left() - 16.0 - (rect.left() + 10.0);
+                            let mut job = egui::text::LayoutJob::simple_singleline(
+                                label.clone(),
+                                egui::FontId::proportional(13.0),
+                                t.text,
+                            );
+                            job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(0.0));
+                            let galley = ui.fonts_mut(|f| f.layout_job(job));
+                            let elided = galley.elided;
+                            ui.painter().galley(
+                                pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0),
+                                galley,
+                                t.text,
+                            );
+                            let r = if elided { r.on_hover_text(label) } else { r };
                             if r.clicked() {
                                 run = Some(i);
                             }
