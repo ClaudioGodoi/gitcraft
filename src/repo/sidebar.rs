@@ -1281,8 +1281,12 @@ fn branch_row(
         );
         right = r.left() - 6.0;
     }
-    // Commits waiting to be pulled or pushed: a red pill with an arrow and the count.
-    for (n, icon) in [(behind, "arrow-down"), (ahead, "arrow-up")] {
+    // Commits waiting to be pulled or pushed: a soft pill with an arrow and the count, in the
+    // theme's pull or push tone (the same as the toolbar's Pull and Push).
+    for (n, icon, tone) in [
+        (behind, "arrow-down", t.pull_tone()),
+        (ahead, "arrow-up", t.push_tone()),
+    ] {
         if n > 0 {
             const H: f32 = 16.0;
             let text = if n > 99 {
@@ -1290,17 +1294,13 @@ fn branch_row(
             } else {
                 n.to_string()
             };
-            let galley = painter.layout_no_wrap(text, small.clone(), egui::Color32::WHITE);
+            let galley = painter.layout_no_wrap(text, small.clone(), tone);
             let w = 5.0 + 10.0 + 2.0 + galley.size().x + 6.0;
             let pill = Rect::from_min_max(pos2(right - w, y - H / 2.0), pos2(right, y + H / 2.0));
-            painter.rect_filled(pill, H / 2.0, t.danger);
+            painter.rect_filled(pill, H / 2.0, t.tone_fill(tone));
             let ir = Rect::from_center_size(pos2(pill.left() + 10.0, y), vec2(10.0, 10.0));
-            icons::paint(ui, ir, icon, 10.0, egui::Color32::WHITE);
-            painter.galley(
-                pos2(ir.right() + 2.0, y - galley.size().y / 2.0),
-                galley,
-                egui::Color32::WHITE,
-            );
+            icons::paint(ui, ir, icon, 10.0, tone);
+            painter.galley(pos2(ir.right() + 2.0, y - galley.size().y / 2.0), galley, tone);
             right = pill.left() - 4.0;
         }
     }

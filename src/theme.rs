@@ -274,6 +274,21 @@ impl Tokens {
         }
     }
 
+    /// Commits waiting to be pushed (ahead of the upstream): the branch rows and the Push button.
+    pub fn push_tone(&self) -> Color32 {
+        self.success
+    }
+
+    /// Commits waiting to be pulled (behind the upstream).
+    pub fn pull_tone(&self) -> Color32 {
+        self.warning
+    }
+
+    /// The soft fill behind a [`Self::push_tone`] / [`Self::pull_tone`] count.
+    pub fn tone_fill(&self, tone: Color32) -> Color32 {
+        tone.gamma_multiply(if self.dark() { 0.20 } else { 0.16 })
+    }
+
     pub fn dark(&self) -> bool {
         matches!(self.kind, ThemeKind::Dark | ThemeKind::MediumGray)
     }

@@ -110,15 +110,16 @@ pub fn paint(ui: &Ui, rect: Rect, name: &str, size: f32, tint: Color32) {
 /// A flat toolbar button: icon plus optional label, background only on hover (PhotoCraft's
 /// options-bar buttons).
 pub fn tool_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> Response {
-    tool_button_count(ui, icon, label, 0, enabled)
+    tool_button_count(ui, icon, label, 0, Color32::TRANSPARENT, enabled)
 }
 
-/// A toolbar button with `count` in a circle after its label (none when 0).
+/// A toolbar button with `count` in a pill of `tone` after its label (none when 0).
 pub fn tool_button_count(
     ui: &mut Ui,
     icon: &str,
     label: &str,
     count: u32,
+    tone: Color32,
     enabled: bool,
 ) -> Response {
     // Painted by hand at a fixed size: egui's button adds its border's width only while the
@@ -142,7 +143,7 @@ pub fn tool_button_count(
         };
         let galley = ui
             .painter()
-            .layout_no_wrap(text, crate::theme::semibold(10.0), t.accent_text);
+            .layout_no_wrap(text, crate::theme::semibold(10.0), tone);
         // A circle for one digit, stretched into a pill for more.
         let width = (galley.size().x + 8.0).max(BADGE);
         (galley, width)
@@ -185,10 +186,10 @@ pub fn tool_button_count(
                     egui::pos2(text_right + GAP, rect.center().y - BADGE / 2.0),
                     Vec2::new(w, BADGE),
                 );
-                let fill = if enabled { t.accent } else { t.text_faint };
-                ui.painter().rect_filled(pill, BADGE / 2.0, fill);
+                let tone = if enabled { tone } else { t.text_faint };
+                ui.painter().rect_filled(pill, BADGE / 2.0, t.tone_fill(tone));
                 ui.painter()
-                    .galley(pill.center() - count.size() / 2.0, count, t.accent_text);
+                    .galley(pill.center() - count.size() / 2.0, count, tone);
             }
         }
         resp

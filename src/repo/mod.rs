@@ -2776,6 +2776,7 @@ impl RepoTab {
                 "arrow-down-to-line",
                 "Pull",
                 behind,
+                t.pull_tone(),
                 idle && has_remote,
             )
             .on_hover_text("Fast-forward the current branch (git pull --ff-only)")
@@ -2783,7 +2784,14 @@ impl RepoTab {
             {
                 acts.push(Action::Pull);
             }
-            if icons::tool_button_count(ui, "arrow-up-from-line", "Push", ahead, idle && has_remote)
+            if icons::tool_button_count(
+                ui,
+                "arrow-up-from-line",
+                "Push",
+                ahead,
+                t.push_tone(),
+                idle && has_remote,
+            )
                 .on_hover_text("Push the current branch (publishes it if it has no upstream yet)")
                 .clicked()
             {
