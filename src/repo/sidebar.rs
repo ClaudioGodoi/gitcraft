@@ -214,7 +214,7 @@ impl RepoTab {
             && idle)
             .then(|| {
                 format!(
-                    "Update {} from {} without switching to it",
+                    "Pull {} from {} without switching to it",
                     b.name, b.upstream
                 )
             });
@@ -366,9 +366,9 @@ impl RepoTab {
             if ui
                 .add_enabled(
                     idle,
-                    egui::Button::new(format!("Update from {}", b.upstream)),
+                    egui::Button::new(format!("Pull from {}", b.upstream)),
                 )
-                .on_hover_text("Fetch it and fast-forward it, without switching to it")
+                .on_hover_text("Fast-forward it from its remote, without switching to it")
                 .clicked()
             {
                 acts.push(Action::UpdateBranch {
@@ -380,10 +380,10 @@ impl RepoTab {
                 && ui
                     .add_enabled(
                         idle,
-                        egui::Button::new(format!("Update and merge into {current}")),
+                        egui::Button::new(format!("Pull and merge into {current}")),
                     )
                     .on_hover_text(format!(
-                        "Bring {} up to date from {}, then merge it into {current}",
+                        "Pull {} from {}, then merge it into {current}",
                         b.name, b.upstream
                     ))
                     .clicked()
@@ -1246,8 +1246,13 @@ fn branch_row(
             if b.hovered() {
                 ui.painter().rect_filled(r, t.radius_sm, t.pressed);
             }
-            let color = if b.hovered() { t.text } else { t.text_faint };
-            icons::paint(ui, r, "refresh-cw", 12.0, color);
+            // Pull's arrow, in the pull tone (see the toolbar's Pull button).
+            let color = if b.hovered() {
+                t.pull_tone()
+            } else {
+                t.text_faint
+            };
+            icons::paint(ui, r, "arrow-down-to-line", 12.0, color);
         }
         update_clicked = b.clicked();
         right = r.left() - 4.0;

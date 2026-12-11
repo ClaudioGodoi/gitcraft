@@ -1370,9 +1370,9 @@ impl RepoTab {
                     0,
                     vec!["reset".into(), "--keep".into(), self.refs.head.clone()],
                 );
-                format!("Update {branch} and merge it into {current}")
+                format!("Pull {branch} and merge it into {current}")
             }
-            _ => format!("Update {branch} from {}", b.upstream),
+            _ => format!("Pull {branch} from {}", b.upstream),
         };
         let undo = Undo::Custom {
             undo,

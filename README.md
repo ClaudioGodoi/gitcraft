@@ -75,8 +75,8 @@ so your config, credentials and hooks apply as usual.
 - Local branches with commits to pull / push as red badges; right-click: check out (or in a new
   worktree), fast-forward, merge into / (interactively) rebase onto the current branch, push,
   create a pull request, rename, delete…
-- Update a branch you're not on in one click (the ⟳ on its row, or Update and merge into the
-  current branch from its menu): it's fetched and fast-forwarded without switching to it.
+- Pull a branch you're not on in one click (the Pull arrow on its row, or Pull and merge into
+  the current branch from its menu): it's fetched and fast-forwarded without switching to it.
 - The right pane's Log tab shows every operation's git commands and their output live, progress
   included (handy for big pushes, pulls and rebases). While one runs, the repository's tab and
   window turn red: leave its files alone until it's done.
