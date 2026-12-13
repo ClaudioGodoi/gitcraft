@@ -26,14 +26,17 @@ pub enum ThemeKind {
     /// Warm grey button-face panels and a navy accent: the "Classic" theme of CyfrowyNomada's
     /// raylib bootstrap (raystrap), after the Windows 2000 / XP classic desktop.
     Classic,
+    /// Copper on a night-sea blue-black, verdigris for what was pushed: Chilean materials.
+    Cobre,
 }
 
 impl ThemeKind {
-    pub const ALL: [ThemeKind; 4] = [
+    pub const ALL: [ThemeKind; 5] = [
         ThemeKind::Dark,
         ThemeKind::MediumGray,
         ThemeKind::Light,
         ThemeKind::Classic,
+        ThemeKind::Cobre,
     ];
 
     pub fn label(self) -> &'static str {
@@ -42,6 +45,7 @@ impl ThemeKind {
             ThemeKind::MediumGray => "Medium Gray",
             ThemeKind::Light => "Light",
             ThemeKind::Classic => "Classic",
+            ThemeKind::Cobre => "Cobre",
         }
     }
 }
@@ -188,6 +192,41 @@ impl Tokens {
                 radius_lg: 3.0,
                 ..Tokens::for_kind(ThemeKind::Light)
             },
+            ThemeKind::Cobre => Tokens {
+                kind,
+                chrome: Color32::from_rgb(26, 34, 43),
+                // The Pacific at night.
+                dock: Color32::from_rgb(16, 22, 28),
+                card: Color32::from_rgb(22, 29, 37),
+                field: Color32::from_rgb(11, 16, 21),
+                field_border: Color32::from_rgb(44, 55, 67),
+                hover: Color32::from_rgb(33, 43, 54),
+                pressed: Color32::from_rgb(42, 53, 66),
+                // Saltpetre white.
+                text: Color32::from_rgb(230, 225, 216),
+                text_dim: Color32::from_rgb(169, 176, 181),
+                text_faint: Color32::from_rgb(132, 142, 152),
+                icon: Color32::from_rgb(201, 204, 203),
+                // Copper, with dark text on it.
+                accent: Color32::from_rgb(224, 138, 79),
+                accent_text: Color32::from_rgb(26, 18, 11),
+                separator: Color32::from_rgb(10, 14, 19),
+                shadow: Color32::from_black_alpha(170),
+                // Copihue.
+                danger: Color32::from_rgb(224, 86, 107),
+                // Mustard.
+                warning: Color32::from_rgb(229, 184, 75),
+                // Verdigris.
+                success: Color32::from_rgb(92, 205, 179),
+                tab_strip: Color32::from_rgb(12, 17, 22),
+                // Dark copper, never blue.
+                row_selected: Color32::from_rgb(51, 38, 29),
+                diff_add_bg: Color32::from_rgba_unmultiplied(79, 184, 160, 41),
+                diff_del_bg: Color32::from_rgba_unmultiplied(224, 86, 107, 41),
+                radius_sm: 3.0,
+                radius: 4.0,
+                radius_lg: 6.0,
+            },
         }
     }
 
@@ -290,7 +329,27 @@ impl Tokens {
     }
 
     pub fn dark(&self) -> bool {
-        matches!(self.kind, ThemeKind::Dark | ThemeKind::MediumGray)
+        matches!(
+            self.kind,
+            ThemeKind::Dark | ThemeKind::MediumGray | ThemeKind::Cobre
+        )
+    }
+
+    /// Cobre's own marks: the corrugated tab strip, the hollow HEAD ring.
+    pub fn cobre(&self) -> bool {
+        self.kind == ThemeKind::Cobre
+    }
+
+    /// Thin vertical lines every 6 px over `rect`, like corrugated iron; `shift` moves them.
+    pub fn calamina(&self, p: &egui::Painter, rect: egui::Rect, line: Color32, shift: f32) {
+        let mut x = rect.left() + shift.rem_euclid(6.0);
+        while x < rect.right() {
+            p.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                Stroke::new(1.0, line),
+            );
+            x += 6.0;
+        }
     }
 
     pub fn get(ctx: &egui::Context) -> Tokens {
@@ -324,7 +383,25 @@ impl Tokens {
             Color32::from_rgb(90, 80, 220),
             Color32::from_rgb(190, 100, 20),
         ];
-        let set = if self.dark() { &DARK } else { &LIGHT };
+        // Copper, lapis lazuli, copihue, verdigris, mustard, bougainvillea, Pacific, avocado,
+        // jacaranda, sand.
+        const COBRE: [Color32; 10] = [
+            Color32::from_rgb(224, 138, 79),
+            Color32::from_rgb(79, 143, 232),
+            Color32::from_rgb(229, 96, 122),
+            Color32::from_rgb(69, 191, 165),
+            Color32::from_rgb(229, 184, 75),
+            Color32::from_rgb(184, 138, 232),
+            Color32::from_rgb(69, 181, 216),
+            Color32::from_rgb(156, 194, 90),
+            Color32::from_rgb(143, 140, 240),
+            Color32::from_rgb(201, 179, 138),
+        ];
+        let set = match self.kind {
+            ThemeKind::Cobre => &COBRE,
+            _ if self.dark() => &DARK,
+            _ => &LIGHT,
+        };
         set[lane % set.len()]
     }
 }

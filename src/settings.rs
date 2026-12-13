@@ -155,12 +155,19 @@ fn id() -> egui::Id {
 
 impl Settings {
     pub fn get(ctx: &egui::Context) -> Settings {
-        ctx.data(|d| d.get_temp::<Settings>(id()))
-            .unwrap_or_default()
+        Self::peek(ctx, Settings::clone)
+    }
+
+    /// Reads from the settings without copying them all: for what is asked every frame.
+    pub fn peek<R>(ctx: &egui::Context, read: impl FnOnce(&Settings) -> R) -> R {
+        match ctx.data(|d| d.get_temp::<std::sync::Arc<Settings>>(id())) {
+            Some(settings) => read(&settings),
+            None => read(&Settings::default()),
+        }
     }
 
     pub fn set(&self, ctx: &egui::Context) {
-        ctx.data_mut(|d| d.insert_temp(id(), self.clone()));
+        ctx.data_mut(|d| d.insert_temp(id(), std::sync::Arc::new(self.clone())));
         ctx.set_zoom_factor(self.ui_scale.clamp(0.7, 2.0));
     }
 
@@ -173,10 +180,97 @@ impl Settings {
     }
 
     /// The settings form. Returns true when something changed.
+    /// The form. Cobre shows one section at a time, picked in a list on the left.
     pub fn ui(&mut self, ui: &mut Ui) -> bool {
+        const NAV: [(&str, &str); 7] = [
+            ("settings", "Interface"),
+            ("palette", "Themes"),
+            ("git-branch", "Git"),
+            ("square-terminal", "Terminal"),
+            ("star", "AI"),
+            ("user-round", "Profiles"),
+            ("log-in", "Identities"),
+        ];
+        let t = Tokens::get(ui.ctx());
+        if !t.cobre() {
+            return self.sections(ui, None);
+        }
+        let id = egui::Id::new("settings-section");
+        let mut tab = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(0);
+        // "Manage profiles…" asks for the profiles.
+        if ui
+            .data(|d| d.get_temp::<bool>(egui::Id::new("gitcraft-show-profiles")))
+            .unwrap_or(false)
+        {
+            tab = 5;
+        }
+        let mut changed = false;
+        ui.add_space(12.0);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(190.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (i, (icon, name)) in NAV.iter().enumerate() {
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(190.0, 32.0), egui::Sense::click());
+                    let on = tab == i;
+                    if on {
+                        ui.painter().rect_filled(rect, t.radius, t.row_selected);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(rect, t.radius, t.hover);
+                    }
+                    let y = rect.center().y;
+                    crate::icons::paint(
+                        ui,
+                        egui::Rect::from_center_size(
+                            egui::pos2(rect.left() + 18.0, y),
+                            egui::vec2(15.0, 15.0),
+                        ),
+                        icon,
+                        15.0,
+                        if on { t.accent } else { t.text_faint },
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.left() + 36.0, y),
+                        egui::Align2::LEFT_CENTER,
+                        *name,
+                        if on {
+                            theme::semibold(13.0)
+                        } else {
+                            egui::FontId::proportional(13.0)
+                        },
+                        if on { t.text } else { t.text_dim },
+                    );
+                    if resp.clicked() {
+                        tab = i;
+                    }
+                }
+            });
+            ui.add_space(28.0);
+            ui.vertical(|ui| {
+                changed = self.sections(ui, Some(tab));
+            });
+        });
+        ui.data_mut(|d| d.insert_temp(id, tab));
+        changed
+    }
+
+    /// Every section, or only the one numbered `only`, which then gets a heading of its own.
+    fn sections(&mut self, ui: &mut Ui, only: Option<usize>) -> bool {
         let t = Tokens::get(ui.ctx());
         let before = self.clone();
+        let show = |n: usize| only.is_none_or(|o| o == n);
         let section = |ui: &mut Ui, title: &str| {
+            if only.is_some() {
+                // "INTERFACE" reads as "Interface"; "AI" stays.
+                let name = match title.len() {
+                    0..=2 => title.to_owned(),
+                    _ => title[..1].to_owned() + &title[1..].to_lowercase(),
+                };
+                ui.label(RichText::new(name).font(theme::semibold(18.0)));
+                ui.add_space(8.0);
+                return;
+            }
             ui.add_space(10.0);
             ui.label(
                 RichText::new(title)
@@ -186,8 +280,9 @@ impl Settings {
             ui.add_space(2.0);
         };
 
-        section(ui, "INTERFACE");
-        egui::Grid::new("settings-ui").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+        if show(0) {
+            section(ui, "INTERFACE");
+            egui::Grid::new("settings-ui").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
             ui.label("Zoom");
             self.zoom(ui);
             ui.end_row();
@@ -237,106 +332,114 @@ impl Settings {
             ui.checkbox(&mut self.check_updates, "Check GitHub for a new version every 12 hours");
             ui.end_row();
         });
-
-        section(ui, "THEMES");
-        self.themes(ui);
-
-        section(ui, "GIT");
-        egui::Grid::new("settings-git")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                ui.label("Fetch in the background");
+        }
+        if show(1) {
+            section(ui, "THEMES");
+            self.themes(ui);
+        }
+        if show(2) {
+            section(ui, "GIT");
+            egui::Grid::new("settings-git")
+                .num_columns(2)
+                .spacing([16.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Fetch in the background");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut self.auto_fetch_minutes)
+                                .range(0..=240)
+                                .suffix(" min"),
+                        );
+                        ui.label(RichText::new("0 = off").color(t.text_faint).small());
+                    });
+                    ui.end_row();
+                    ui.label("Editor command");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.editor)
+                            .hint_text("code")
+                            .desired_width(200.0),
+                    )
+                    .on_hover_text("Run with a folder or file path, e.g. code, subl, idea");
+                    ui.end_row();
+                });
+        }
+        if show(3) {
+            section(ui, "TERMINAL");
+            egui::Grid::new("settings-term")
+                .num_columns(2)
+                .spacing([16.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Default shell");
+                    let shells = crate::terminal::available_shells();
+                    let current = shells
+                        .iter()
+                        .find(|s| s.program == self.shell)
+                        .map(|s| s.label.clone())
+                        .unwrap_or_else(|| "System default".to_owned());
+                    egui::ComboBox::from_id_salt("settings-shell")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.shell, String::new(), "System default");
+                            for s in &shells {
+                                ui.selectable_value(&mut self.shell, s.program.clone(), &s.label);
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Font size");
+                    slider(
+                        ui,
+                        &mut self.terminal_font,
+                        9.0..=20.0,
+                        0.5,
+                        SliderUnit::Suffix(" pt"),
+                    );
+                    ui.end_row();
+                });
+        }
+        if show(4) {
+            self.ai_ui(ui, &section);
+        }
+        if show(5) {
+            self.workspaces_ui(ui, &section);
+        }
+        if show(6) {
+            section(ui, "IDENTITIES");
+            ui.label(
+                RichText::new(
+                    "Name and email pairs you can apply to a repository from its commit box.",
+                )
+                .color(t.text_dim)
+                .small(),
+            );
+            let mut remove = None;
+            for (i, p) in self.profiles.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::DragValue::new(&mut self.auto_fetch_minutes)
-                            .range(0..=240)
-                            .suffix(" min"),
+                        egui::TextEdit::singleline(&mut p.label)
+                            .hint_text("Work")
+                            .desired_width(80.0),
                     );
-                    ui.label(RichText::new("0 = off").color(t.text_faint).small());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut p.name)
+                            .hint_text("Name")
+                            .desired_width(140.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut p.email)
+                            .hint_text("email@example.com")
+                            .desired_width(190.0),
+                    );
+                    if crate::icons::small_button(ui, "x", "Remove").clicked() {
+                        remove = Some(i);
+                    }
                 });
-                ui.end_row();
-                ui.label("Editor command");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.editor)
-                        .hint_text("code")
-                        .desired_width(200.0),
-                )
-                .on_hover_text("Run with a folder or file path, e.g. code, subl, idea");
-                ui.end_row();
-            });
-
-        section(ui, "TERMINAL");
-        egui::Grid::new("settings-term")
-            .num_columns(2)
-            .spacing([16.0, 8.0])
-            .show(ui, |ui| {
-                ui.label("Default shell");
-                let shells = crate::terminal::available_shells();
-                let current = shells
-                    .iter()
-                    .find(|s| s.program == self.shell)
-                    .map(|s| s.label.clone())
-                    .unwrap_or_else(|| "System default".to_owned());
-                egui::ComboBox::from_id_salt("settings-shell")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.shell, String::new(), "System default");
-                        for s in &shells {
-                            ui.selectable_value(&mut self.shell, s.program.clone(), &s.label);
-                        }
-                    });
-                ui.end_row();
-                ui.label("Font size");
-                slider(
-                    ui,
-                    &mut self.terminal_font,
-                    9.0..=20.0,
-                    0.5,
-                    SliderUnit::Suffix(" pt"),
-                );
-                ui.end_row();
-            });
-
-        self.ai_ui(ui, &section);
-        self.workspaces_ui(ui, &section);
-
-        section(ui, "IDENTITIES");
-        ui.label(
-            RichText::new(
-                "Name and email pairs you can apply to a repository from its commit box.",
-            )
-            .color(t.text_dim)
-            .small(),
-        );
-        let mut remove = None;
-        for (i, p) in self.profiles.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut p.label)
-                        .hint_text("Work")
-                        .desired_width(80.0),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut p.name)
-                        .hint_text("Name")
-                        .desired_width(140.0),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut p.email)
-                        .hint_text("email@example.com")
-                        .desired_width(190.0),
-                );
-                if crate::icons::small_button(ui, "x", "Remove").clicked() {
-                    remove = Some(i);
-                }
-            });
-        }
-        if let Some(i) = remove {
-            self.profiles.remove(i);
-        }
-        if ui.button("Add identity").clicked() {
-            self.profiles.push(Profile::default());
+            }
+            if let Some(i) = remove {
+                self.profiles.remove(i);
+            }
+            if ui.button("Add identity").clicked() {
+                self.profiles.push(Profile::default());
+            }
         }
         *self != before
     }

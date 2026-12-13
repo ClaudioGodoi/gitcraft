@@ -286,7 +286,7 @@ impl RepoTab {
         rev: Option<&str>,
         key: impl Fn(&str) -> DiffKey,
     ) {
-        if Settings::get(ui.ctx()).files_as_tree {
+        if Settings::peek(ui.ctx(), |s| s.files_as_tree) {
             let tree = FileTree::build(files, |f| &f.path);
             return self.file_tree(ui, acts, &tree, "", 0, rev, &key);
         }
@@ -675,7 +675,7 @@ impl RepoTab {
             picked_files: &picked_files,
             files: files.len(),
         };
-        if Settings::get(ui.ctx()).files_as_tree {
+        if Settings::peek(ui.ctx(), |s| s.files_as_tree) {
             let tree = FileTree::build(files, |f| &f.path);
             self.work_tree(ui, acts, &ctx, &tree, "", 0, events, order);
         } else {

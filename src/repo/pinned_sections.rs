@@ -109,7 +109,13 @@ fn header_row(
     let header = &placed.header;
     let resp = ui.interact(rect, placed.id, Sense::click());
     let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, t.card);
+    // Cobre: a darker band from edge to edge.
+    let band = if t.cobre() {
+        t.card.lerp_to_gamma(t.tab_strip, 0.45)
+    } else {
+        t.card
+    };
+    painter.rect_filled(rect, 0.0, band);
     if resp.hovered() {
         painter.rect_filled(rect, 0.0, t.hover);
     }

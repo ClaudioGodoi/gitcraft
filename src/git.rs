@@ -32,6 +32,26 @@ fn git_cmd() -> Command {
 }
 
 /// Runs git in `dir` and returns stdout, or the error output.
+/// The folders git ignores as a whole (`node_modules`, `target`, `vendor`…), absolute.
+pub fn ignored_dirs(repo: &Path) -> std::collections::HashSet<PathBuf> {
+    let out = run(
+        Some(repo),
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+    )
+    .unwrap_or_default();
+    out.split('\0')
+        .filter_map(|p| p.strip_suffix('/'))
+        .map(|p| repo.join(p))
+        .collect()
+}
+
 pub fn run(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
     run_ok_codes(dir, args, &[0])
 }

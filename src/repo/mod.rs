@@ -541,6 +541,12 @@ pub struct RepoTab {
     terminal_error: Option<String>,
 
     watcher: Option<notify::RecommendedWatcher>,
+    /// The watcher, on its way back from the thread that walks the folders for it.
+    watch_rx: Option<Receiver<notify::RecommendedWatcher>>,
+    /// A folder was created: the folders are walked again once things are quiet.
+    rewatch: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Not the tab on screen: changes on disk wait until it is.
+    pub(crate) background: bool,
     fs_rx: Option<Receiver<bool>>,
     /// A change on disk not yet reloaded: (inside .git, when).
     fs_pending: Option<(bool, Instant)>,
@@ -638,6 +644,9 @@ impl RepoTab {
             terminal_open: false,
             terminal_error: None,
             watcher: None,
+            watch_rx: None,
+            rewatch: Default::default(),
+            background: false,
             fs_rx: None,
             fs_pending: None,
             queued: Vec::new(),
@@ -731,14 +740,27 @@ impl RepoTab {
     }
 
     /// Watches the folder so changes made elsewhere (editor, terminal) show up by themselves.
+    ///
+    /// Not the folders git ignores: a `node_modules` or `target` is most of a repository's
+    /// folders, each one a watch held for as long as the tab is open, and every file a build
+    /// writes there would wake the app. `.git` is watched where refs, HEAD and the index are.
     fn watch(&mut self, ctx: &egui::Context) {
-        use notify::Watcher;
+        use notify::{RecursiveMode, Watcher};
+        /// Folders watched at most; past it the deepest ones go unwatched.
+        const MAX_WATCHED: usize = 20_000;
         let (tx, rx) = channel();
         let ctx = ctx.clone();
+        let rewatch = std::sync::Arc::clone(&self.rewatch);
         let handler = move |res: notify::Result<notify::Event>| {
             let Ok(event) = res else { return };
             if matches!(event.kind, notify::EventKind::Access(_)) {
                 return;
+            }
+            if matches!(
+                event.kind,
+                notify::EventKind::Create(notify::event::CreateKind::Folder)
+            ) {
+                rewatch.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             for path in &event.paths {
                 let s = path.to_string_lossy().replace('\\', "/");
@@ -763,14 +785,58 @@ impl RepoTab {
                 }
             }
         };
-        if let Ok(mut watcher) = notify::recommended_watcher(handler)
-            && watcher
-                .watch(&self.path, notify::RecursiveMode::Recursive)
-                .is_ok()
-        {
-            self.watcher = Some(watcher);
-            self.fs_rx = Some(rx);
+        let Ok(mut watcher) = notify::recommended_watcher(handler) else {
+            return;
+        };
+        self.watcher = None;
+        self.watch_rx = None;
+        let git_dir = self.path.join(".git");
+        if !git_dir.is_dir() {
+            // A linked worktree keeps its git folder elsewhere: the whole folder, as before.
+            if watcher.watch(&self.path, RecursiveMode::Recursive).is_ok() {
+                self.watcher = Some(watcher);
+                self.fs_rx = Some(rx);
+            }
+            return;
         }
+        self.fs_rx = Some(rx);
+        let (done, watch_rx) = channel();
+        self.watch_rx = Some(watch_rx);
+        let root = self.path.clone();
+        // Walking a big repository takes a moment: off the UI thread. Events already flow
+        // while it walks.
+        std::thread::spawn(move || {
+            let _ = watcher.watch(&git_dir, RecursiveMode::NonRecursive);
+            let _ = watcher.watch(&git_dir.join("refs"), RecursiveMode::Recursive);
+            let ignored = git::ignored_dirs(&root);
+            let mut stack = vec![root];
+            let mut left = MAX_WATCHED;
+            while let Some(dir) = stack.pop() {
+                if left == 0 {
+                    break;
+                }
+                left -= 1;
+                if watcher.watch(&dir, RecursiveMode::NonRecursive).is_err() {
+                    continue;
+                }
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.filter_map(Result::ok) {
+                    // Not through symlinks.
+                    if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if entry.file_name() == ".git" || ignored.contains(&path) {
+                        continue;
+                    }
+                    stack.push(path);
+                }
+            }
+            // Dropped with the tab if it closed meanwhile.
+            let _ = done.send(watcher);
+        });
     }
 
     fn is_wip(&self, row: usize) -> bool {
@@ -1599,7 +1665,7 @@ impl RepoTab {
     /// Once per tab, on a GitHub / GitLab repository: tells the avatar loader where its authors'
     /// account pictures are.
     fn hint_avatars(&mut self, ctx: &egui::Context) {
-        if self.avatars_hinted || !Settings::get(ctx).avatars {
+        if self.avatars_hinted || !Settings::peek(ctx, |s| s.avatars) {
             return;
         }
         let Some(forge) = self.forge else { return };
@@ -1834,7 +1900,14 @@ impl RepoTab {
             self.handle(msg, ctx);
         }
 
-        // Changes on disk, debounced.
+        if let Some(rx) = &self.watch_rx
+            && let Ok(watcher) = rx.try_recv()
+        {
+            self.watcher = Some(watcher);
+            self.watch_rx = None;
+        }
+
+        // Changes on disk, debounced. A tab in the background waits until it is shown.
         if let Some(rx) = &self.fs_rx {
             while let Ok(git_dir) = rx.try_recv() {
                 let was = self.fs_pending.map(|(g, _)| g).unwrap_or(false);
@@ -1845,8 +1918,15 @@ impl RepoTab {
             && at.elapsed() > Duration::from_millis(400)
             && !self.loading
             && self.busy_op.is_none()
+            && !self.background
         {
             self.fs_pending = None;
+            if self
+                .rewatch
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                self.watch(ctx);
+            }
             if git_dir {
                 self.reload(ctx);
             } else {
@@ -1855,7 +1935,7 @@ impl RepoTab {
         }
 
         // Background fetch.
-        let minutes = Settings::get(ctx).auto_fetch_minutes;
+        let minutes = Settings::peek(ctx, |s| s.auto_fetch_minutes);
         if minutes > 0
             && !self.remotes.is_empty()
             && self.busy_op.is_none()
@@ -2607,6 +2687,7 @@ impl RepoTab {
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
+        self.background = false;
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
         let t = Tokens::get(&ctx);
@@ -2654,7 +2735,10 @@ impl RepoTab {
         egui::Panel::top("repo_toolbar")
             .frame(
                 egui::Frame::new()
-                    .fill(if working {
+                    .fill(if working && t.cobre() {
+                        // The tab's running lines say it; the toolbar only warms up.
+                        t.chrome.lerp_to_gamma(t.accent, 0.10)
+                    } else if working {
                         t.chrome.lerp_to_gamma(t.danger, 0.35)
                     } else {
                         t.chrome
@@ -2663,6 +2747,16 @@ impl RepoTab {
                     .stroke(egui::Stroke::new(1.0, t.separator)),
             )
             .show(ui, |ui| self.toolbar(ui, &mut acts));
+        if t.cobre() {
+            egui::Panel::bottom("repo_status")
+                .exact_size(24.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(t.tab_strip)
+                        .inner_margin(egui::Margin::symmetric(10, 0)),
+                )
+                .show(ui, |ui| self.status_bar(ui));
+        }
         let side = egui::Frame::new().fill(t.card);
         egui::Panel::left("repo_branches")
             .resizable(true)
@@ -2720,6 +2814,75 @@ impl RepoTab {
         }
     }
 
+    /// Cobre: a copper line runs along the bottom of the button whose work git is doing.
+    fn work_line(&self, ui: &Ui, rect: egui::Rect, name: &str) {
+        let t = Tokens::get(ui.ctx());
+        let on = self
+            .busy_op
+            .as_deref()
+            .is_some_and(|op| op.starts_with(name));
+        if !t.cobre() || !on {
+            return;
+        }
+        let k = (ui.input(|i| i.time) * 0.9).fract() as f32;
+        let w = rect.width();
+        let from = rect.left() + w * (k * 1.4 - 0.4).max(0.0);
+        let to = rect.left() + w * (k * 1.4).min(1.0);
+        ui.painter().hline(
+            from..=to,
+            rect.bottom() - 1.5,
+            egui::Stroke::new(3.0, t.accent),
+        );
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+
+    /// Cobre's strip under the repository: the last fetch, the git flow branch, who commits.
+    fn status_bar(&self, ui: &mut Ui) {
+        let t = Tokens::get(ui.ctx());
+        let small = |s: String| egui::RichText::new(s).size(11.5).color(t.text_dim);
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            icons::inline(ui, "check", 12.0, t.success);
+            ui.label(small(format!(
+                "Fetched {} ago",
+                short_duration(self.last_fetch.elapsed())
+            )));
+            let flow = self
+                .refs
+                .current
+                .as_deref()
+                .and_then(|b| self.gitflow.classify(b));
+            if let Some((kind, _)) = flow {
+                ui.add_space(12.0);
+                icons::inline(ui, "git-merge", 12.0, t.text_dim);
+                ui.label(small(format!("Git Flow · {}", kind.label())));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    egui::RichText::new(format!("v{}", crate::update::CURRENT))
+                        .font(crate::theme::mono(11.0))
+                        .color(t.text_faint),
+                );
+                if !self.identity.name.is_empty() {
+                    ui.add_space(10.0);
+                    ui.label(small(self.identity.name.clone()));
+                }
+            });
+        });
+    }
+
+    fn search_button(&self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        let t = Tokens::get(ui.ctx());
+        let search =
+            icons::tool_button(ui, "search", "", true).on_hover_text("Search commits (Ctrl+F)");
+        if self.search.open {
+            widgets::active_underline(ui, search.rect, t.accent);
+        }
+        if search.clicked() {
+            acts.push(Action::ToggleSearch);
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
         if self.prompt.is_some() {
             return self.prompt_bar(ui, acts);
@@ -2758,10 +2921,10 @@ impl RepoTab {
                 "Fetch all remotes (git fetch --all --prune)\nLast fetched {} ago",
                 short_duration(self.last_fetch.elapsed())
             );
-            if icons::tool_button(ui, "cloud-download", "Fetch", idle && has_remote)
-                .on_hover_text(fetched)
-                .clicked()
-            {
+            let fetch = icons::tool_button(ui, "cloud-download", "Fetch", idle && has_remote)
+                .on_hover_text(fetched);
+            self.work_line(ui, fetch.rect, "Fetch");
+            if fetch.clicked() {
                 acts.push(Action::Fetch);
             }
             let (ahead, behind) = self
@@ -2771,7 +2934,7 @@ impl RepoTab {
                 .and_then(|c| self.refs.local.iter().find(|b| &b.name == c))
                 .map(|b| b.ahead_behind())
                 .unwrap_or((0, 0));
-            if icons::tool_button_count(
+            let pull = icons::tool_button_count(
                 ui,
                 "arrow-down-to-line",
                 "Pull",
@@ -2779,12 +2942,12 @@ impl RepoTab {
                 t.pull_tone(),
                 idle && has_remote,
             )
-            .on_hover_text("Fast-forward the current branch (git pull --ff-only)")
-            .clicked()
-            {
+            .on_hover_text("Fast-forward the current branch (git pull --ff-only)");
+            self.work_line(ui, pull.rect, "Pull");
+            if pull.clicked() {
                 acts.push(Action::Pull);
             }
-            if icons::tool_button_count(
+            let push = icons::tool_button_count(
                 ui,
                 "arrow-up-from-line",
                 "Push",
@@ -2792,9 +2955,9 @@ impl RepoTab {
                 t.push_tone(),
                 idle && has_remote,
             )
-                .on_hover_text("Push the current branch (publishes it if it has no upstream yet)")
-                .clicked()
-            {
+            .on_hover_text("Push the current branch (publishes it if it has no upstream yet)");
+            self.work_line(ui, push.rect, "Push");
+            if push.clicked() {
                 acts.push(Action::Push);
             }
             widgets::toolbar_separator(ui);
@@ -2821,13 +2984,9 @@ impl RepoTab {
             if terminal.clicked() {
                 acts.push(Action::ToggleTerminal);
             }
-            let search =
-                icons::tool_button(ui, "search", "", true).on_hover_text("Search commits (Ctrl+F)");
-            if self.search.open {
-                widgets::active_underline(ui, search.rect, t.accent);
-            }
-            if search.clicked() {
-                acts.push(Action::ToggleSearch);
+            // Cobre keeps the search at the toolbar's right end, by the branch.
+            if !t.cobre() {
+                self.search_button(ui, acts);
             }
             let open =
                 icons::tool_button(ui, "external-link", "", true).on_hover_text("Open the folder…");
@@ -2855,8 +3014,10 @@ impl RepoTab {
 
             match &self.refs.current {
                 Some(branch) => {
-                    icons::inline(ui, "git-branch", 14.0, t.text_dim);
-                    ui.label(egui::RichText::new(branch).font(crate::theme::medium(12.5)));
+                    if !t.cobre() {
+                        icons::inline(ui, "git-branch", 14.0, t.text_dim);
+                        ui.label(egui::RichText::new(branch).font(crate::theme::medium(12.5)));
+                    }
                     // On a flow branch: finishing it is one click away.
                     if let Some((kind, name)) = self.gitflow.classify(branch) {
                         ui.add_space(6.0);
@@ -2923,6 +3084,27 @@ impl RepoTab {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if t.cobre() {
+                    self.search_button(ui, acts);
+                    if let Some(branch) = &self.refs.current {
+                        // Right to left: the name, then its icon before it.
+                        egui::Frame::new()
+                            .fill(t.hover)
+                            .corner_radius(t.radius)
+                            .inner_margin(egui::Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                ui.label(
+                                    egui::RichText::new(branch)
+                                        .font(crate::theme::medium(12.5)),
+                                );
+                                icons::inline(ui, "git-branch", 14.0, t.accent);
+                            })
+                            .response
+                            .on_hover_text("The branch checked out");
+                        ui.add_space(8.0);
+                    }
+                }
                 if let Some((msg, is_err)) = &self.status {
                     let color = if *is_err { t.danger } else { t.text_dim };
                     let first_line = headline(msg);

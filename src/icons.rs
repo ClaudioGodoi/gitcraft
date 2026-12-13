@@ -131,7 +131,12 @@ pub fn tool_button_count(
     let tint = if enabled { t.icon } else { t.text_faint };
     let color = if enabled { t.text } else { t.text_faint };
     let galley = (!label.is_empty()).then(|| {
-        let font = egui::TextStyle::Button.resolve(ui.style());
+        // Cobre stacks the label under the icon, a size down.
+        let font = if t.cobre() {
+            crate::theme::medium(11.0)
+        } else {
+            egui::TextStyle::Button.resolve(ui.style())
+        };
         ui.painter().layout_no_wrap(label.to_owned(), font, color)
     });
     const BADGE: f32 = 16.0;
@@ -149,13 +154,55 @@ pub fn tool_button_count(
         (galley, width)
     });
     let badge_width = badge.as_ref().map_or(0.0, |(_, w)| GAP + w);
-    let width = match &galley {
-        Some(g) => PAD + ICON + GAP + g.size().x + badge_width + PAD,
-        None => 28.0,
+    let stacked = t.cobre() && galley.is_some();
+    let (width, height) = match &galley {
+        Some(g) if stacked => (
+            (g.size().x.max(ICON + badge_width) + 2.0 * PAD).max(50.0),
+            42.0,
+        ),
+        Some(g) => (PAD + ICON + GAP + g.size().x + badge_width + PAD, 28.0),
+        None => (28.0, 28.0),
     };
     ui.add_enabled(enabled, |ui: &mut Ui| {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
         let r = egui::CornerRadius::same(t.radius_sm as u8);
+        // Cobre: what is pressed sinks a pixel.
+        let sink = if t.cobre() && resp.is_pointer_button_down_on() {
+            1.0
+        } else {
+            0.0
+        };
+        if stacked {
+            if resp.is_pointer_button_down_on() {
+                ui.painter().rect_filled(rect, r, t.pressed);
+            } else if resp.hovered() || resp.has_focus() {
+                ui.painter().rect_filled(rect, r, t.hover);
+            }
+            let row = ICON + badge_width;
+            let icon_rect = Rect::from_min_size(
+                egui::pos2(rect.center().x - row / 2.0, rect.top() + 5.0 + sink),
+                Vec2::splat(ICON),
+            );
+            paint(ui, icon_rect, icon, ICON, tint);
+            if let Some((count, w)) = badge {
+                let pill = Rect::from_min_size(
+                    egui::pos2(icon_rect.right() + GAP, icon_rect.center().y - BADGE / 2.0),
+                    Vec2::new(w, BADGE),
+                );
+                let tone = if enabled { tone } else { t.text_faint };
+                ui.painter().rect_filled(pill, BADGE / 2.0, t.tone_fill(tone));
+                ui.painter()
+                    .galley(pill.center() - count.size() / 2.0, count, tone);
+            }
+            if let Some(g) = galley {
+                let pos = egui::pos2(
+                    rect.center().x - g.size().x / 2.0,
+                    rect.bottom() - 5.0 - g.size().y + sink,
+                );
+                ui.painter().galley(pos, g, color);
+            }
+            return resp;
+        }
         if resp.is_pointer_button_down_on() {
             ui.painter().rect_filled(rect, r, t.pressed);
         } else if resp.hovered() || resp.has_focus() {
@@ -173,7 +220,7 @@ pub fn tool_button_count(
             rect.center().x - ICON / 2.0
         };
         let icon_rect = Rect::from_min_size(
-            egui::pos2(icon_left, rect.center().y - ICON / 2.0),
+            egui::pos2(icon_left, rect.center().y - ICON / 2.0 + sink),
             Vec2::splat(ICON),
         );
         paint(ui, icon_rect, icon, ICON, tint);

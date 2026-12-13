@@ -621,6 +621,11 @@ impl App {
         let mut moved = None;
         let mut switch_to = None;
         let mut manage = false;
+        if t.cobre() {
+            let strip = ui.max_rect().expand2(vec2(6.0, 0.0));
+            let line = t.tab_strip.lerp_to_gamma(t.text, 0.05);
+            t.calamina(ui.painter(), strip, line, 0.0);
+        }
         ui.horizontal(|ui| {
             // Window buttons GNOME puts on the left go first, at the window's edge.
             let window_buttons = window_controls::layout();
@@ -768,8 +773,30 @@ impl App {
                 } else if hovered {
                     p.rect_filled(rect, 0.0, t.hover.gamma_multiply(0.6));
                 }
-                // git is changing this repository: red, also while in the background.
-                if matches!(tab, Tab::Repo(r) if r.is_working()) {
+                // git is changing this repository: red, also while in the background. Cobre
+                // runs copper lines across the tab instead.
+                let working = matches!(tab, Tab::Repo(r) if r.is_working());
+                if working && t.cobre() {
+                    let base = if active { t.chrome } else { t.tab_strip };
+                    p.rect_filled(rect, 0.0, base.lerp_to_gamma(t.accent, 0.12));
+                    let shift = (ui.input(|i| i.time) * 24.0) as f32;
+                    t.calamina(
+                        &p.with_clip_rect(rect),
+                        rect,
+                        t.accent.gamma_multiply(0.45),
+                        shift,
+                    );
+                    p.line_segment(
+                        [
+                            rect.left_top() + vec2(0.0, 1.0),
+                            rect.right_top() + vec2(0.0, 1.0),
+                        ],
+                        Stroke::new(2.0, t.accent),
+                    );
+                    // 30 frames a second are plenty for the lines to run.
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(33));
+                } else if working {
                     let base = if active { t.chrome } else { t.tab_strip };
                     p.rect_filled(rect, 0.0, base.lerp_to_gamma(t.danger, 0.35));
                     p.line_segment(
@@ -1018,8 +1045,34 @@ impl App {
     /// The profile in use, at the left of the tabs; its menu switches to another.
     fn workspace_button(&self, ui: &mut Ui, switch_to: &mut Option<u64>, manage: &mut bool) {
         let t = Tokens::get(ui.ctx());
-        let b = ui
-            .add(
+        let b = if t.cobre() {
+            // A copper chip: a dot, the name, a chevron.
+            let ink = t.accent.lerp_to_gamma(t.text, 0.55);
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(self.workspace_name(), theme::semibold(12.5), ink);
+            let width = 28.0 + galley.size().x + 28.0;
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+            let strength = if resp.hovered() { 0.24 } else { 0.15 };
+            let p = ui.painter();
+            p.rect_filled(rect, t.radius, t.tab_strip.lerp_to_gamma(t.accent, strength));
+            let y = rect.center().y;
+            p.circle_filled(pos2(rect.left() + 14.0, y), 4.0, t.accent);
+            p.galley(
+                pos2(rect.left() + 26.0, y - galley.size().y / 2.0),
+                galley,
+                ink,
+            );
+            icons::paint(
+                ui,
+                Rect::from_center_size(pos2(rect.right() - 14.0, y), vec2(12.0, 12.0)),
+                "chevron-down",
+                12.0,
+                ink,
+            );
+            resp
+        } else {
+            ui.add(
                 egui::Button::new(
                     RichText::new(self.workspace_name())
                         .font(theme::medium(12.0))
@@ -1028,7 +1081,8 @@ impl App {
                 .min_size(vec2(0.0, 28.0))
                 .corner_radius(t.radius),
             )
-            .on_hover_text("Profile: its own tabs, recent repositories, identity and accounts");
+        }
+        .on_hover_text("Profile: its own tabs, recent repositories, identity and accounts");
         egui::Popup::menu(&b)
             .style(crate::theme::menu_style)
             .show(|ui| {
@@ -1503,6 +1557,7 @@ impl eframe::App for App {
             if let Tab::Repo(r) = tab
                 && i != self.active
             {
+                r.background = true;
                 r.poll(&ctx);
             }
         }
@@ -1978,11 +2033,17 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let side = ((ui.available_width() - WIDTH) / 2.0).max(24.0);
+                // Cobre's settings have a list of sections beside the form.
+                let width = if Tokens::get(ui.ctx()).cobre() {
+                    WIDTH + 240.0
+                } else {
+                    WIDTH
+                };
+                let side = ((ui.available_width() - width) / 2.0).max(24.0);
                 ui.horizontal(|ui| {
                     ui.add_space(side);
                     ui.vertical(|ui| {
-                        ui.set_width(WIDTH.min(ui.available_width() - 24.0));
+                        ui.set_width(width.min(ui.available_width() - 24.0));
                         ui.add_space(32.0);
                         ui.label(RichText::new("Settings").font(theme::semibold(22.0)));
                         ui.add_space(4.0);

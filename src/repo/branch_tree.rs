@@ -110,6 +110,13 @@ pub(super) fn show<'a, T>(
     for node in nodes {
         match node {
             Node::Leaf { name, item } => {
+                // A row scrolled out of view only takes its room: with hundreds of branches
+                // in an open folder, drawing each one on every frame adds up.
+                let size = vec2(ui.available_width(), ROW_H);
+                if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size)) {
+                    ui.allocate_exact_size(size, Sense::hover());
+                    continue;
+                }
                 let row = LeafRow {
                     name,
                     indent: view.indent,

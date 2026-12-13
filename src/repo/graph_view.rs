@@ -1203,6 +1203,33 @@ impl RepoTab {
                 ));
             } else if commit.parents.len() > 1 {
                 gp.circle_filled(node, 3.5, row_color);
+            } else if t.cobre() && commit.hash == self.refs.head {
+                // HEAD is a hollow copper ring.
+                gp.circle_filled(node, 6.5, t.dock);
+                gp.circle_stroke(node, 5.0, Stroke::new(2.5, t.accent));
+                // It beats once when HEAD moves: a ring widens and fades.
+                let id = egui::Id::new(("cobre-head", &self.path));
+                let now = ui.input(|i| i.time);
+                let (seen, at) = ui
+                    .data(|d| d.get_temp::<(String, f64)>(id))
+                    .unwrap_or((String::new(), f64::MIN));
+                let at = if seen == commit.hash {
+                    at
+                } else {
+                    // Not on the first sight of the repository.
+                    let at = if seen.is_empty() { f64::MIN } else { now };
+                    ui.data_mut(|d| d.insert_temp(id, (commit.hash.clone(), at)));
+                    at
+                };
+                let k = ((now - at) / 0.6) as f32;
+                if k < 1.0 {
+                    gp.circle_stroke(
+                        node,
+                        5.0 + 9.0 * k,
+                        Stroke::new(2.0, t.accent.gamma_multiply(1.0 - k)),
+                    );
+                    ui.ctx().request_repaint();
+                }
             } else {
                 gp.circle_filled(node, 6.0, row_color);
                 if commit.hash == self.refs.head {
@@ -1262,13 +1289,42 @@ impl RepoTab {
             pos2(x, rect.top()),
             pos2(text_right, rect.bottom()),
         ));
-        let summary = text_clip.text(
-            pos2(x + 2.0, mid),
-            Align2::LEFT_CENTER,
-            &commit.summary,
-            font.clone(),
-            t.text,
-        );
+        // Cobre sets a conventional commit's type apart: `feat(scope):` in mono, copper-toned.
+        // Merges step back.
+        let prefix = t
+            .cobre()
+            .then(|| conventional_prefix(&commit.summary))
+            .flatten();
+        let summary = if let Some(len) = prefix {
+            let (kind, rest) = commit.summary.split_at(len);
+            let kind = text_clip.text(
+                pos2(x + 2.0, mid),
+                Align2::LEFT_CENTER,
+                kind,
+                FontId::monospace(11.5),
+                t.accent.lerp_to_gamma(t.text, 0.4),
+            );
+            text_clip.text(
+                pos2(kind.right() + 5.0, mid),
+                Align2::LEFT_CENTER,
+                rest.trim_start(),
+                font.clone(),
+                t.text,
+            )
+        } else {
+            let color = if t.cobre() && commit.parents.len() > 1 {
+                t.text_dim
+            } else {
+                t.text
+            };
+            text_clip.text(
+                pos2(x + 2.0, mid),
+                Align2::LEFT_CENTER,
+                &commit.summary,
+                font.clone(),
+                color,
+            )
+        };
         let room = text_right - summary.right() - 12.0;
         if !commit.body.is_empty() && room > 24.0 {
             let mut job = egui::text::LayoutJob::single_section(
@@ -1579,7 +1635,12 @@ fn ref_pill(
 ) -> Rect {
     const ICON: f32 = PILL_ICON;
     let t = Tokens::get(ui.ctx());
-    let white = Color32::WHITE;
+    // Cobre's lanes are bright: the checked-out branch's pill takes dark ink.
+    let white = if t.cobre() && badge.head && badge.kind == BadgeKind::Branch {
+        t.accent_text
+    } else {
+        Color32::WHITE
+    };
     let fill = match badge.kind {
         BadgeKind::Branch if badge.local => lane,
         // Only on a remote: a darker shade of the lane.
@@ -1699,6 +1760,29 @@ fn edge(p: &egui::Painter, node: Pos2, end: Pos2, color: Color32, width: f32) {
     p.add(egui::Shape::line(points, stroke));
 }
 
+/// The length of a conventional commit's `type(scope)!:` at the start of `summary`, when a
+/// message follows it.
+fn conventional_prefix(summary: &str) -> Option<usize> {
+    let colon = summary.find(':')?;
+    let (head, rest) = summary.split_at(colon);
+    if !rest[1..].starts_with(' ') || rest[1..].trim().is_empty() {
+        return None;
+    }
+    let head = head.strip_suffix('!').unwrap_or(head);
+    let kind = match head.split_once('(') {
+        Some((kind, scope)) => {
+            let scope = scope.strip_suffix(')')?;
+            if scope.is_empty() || scope.contains(['(', ')', ' ']) {
+                return None;
+            }
+            kind
+        }
+        None => head,
+    };
+    let ok = !kind.is_empty() && kind.len() <= 12 && kind.chars().all(|c| c.is_ascii_lowercase());
+    ok.then_some(colon + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1758,5 +1842,15 @@ mod tests {
         let decos = ["feature/x".to_owned()];
         let b = badges(&decos, &refs_with_origin());
         assert!(b[0].kind == BadgeKind::Branch && b[0].local && b[0].remotes.is_empty());
+    }
+
+    #[test]
+    fn conventional_prefix_is_the_type_and_scope() {
+        assert_eq!(conventional_prefix("feat: a thing"), Some(5));
+        assert_eq!(conventional_prefix("fix(pos)!: el vuelto"), Some(10));
+        assert_eq!(conventional_prefix("Merge branch 'a': b"), None);
+        assert_eq!(conventional_prefix("docs:"), None);
+        assert_eq!(conventional_prefix("WIP: algo"), None);
+        assert_eq!(conventional_prefix("sin estructura"), None);
     }
 }

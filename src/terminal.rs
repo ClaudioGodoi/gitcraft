@@ -242,7 +242,7 @@ impl Terminal {
     /// Paints the screen into all of `ui`'s remaining space and handles input.
     pub fn ui(&mut self, ui: &mut Ui) {
         let t = Tokens::get(ui.ctx());
-        let font = theme::mono(crate::settings::Settings::get(ui.ctx()).terminal_font);
+        let font = theme::mono(crate::settings::Settings::peek(ui.ctx(), |s| s.terminal_font));
         let glyph = ui
             .painter()
             .layout_no_wrap("M".to_owned(), font.clone(), t.text);

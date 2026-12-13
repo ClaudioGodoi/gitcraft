@@ -343,6 +343,38 @@ pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool, width: f32) -> Res
     let t = Tokens::get(ui.ctx());
     let fill = if enabled { t.accent } else { t.hover };
     let text_color = if enabled { t.accent_text } else { t.text_faint };
+    if t.cobre() {
+        // Painted by hand to answer the pointer: lighter under it, darker and a pixel lower
+        // when pressed.
+        let galley =
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), theme::semibold(12.5), text_color);
+        let size = vec2(width.max(galley.size().x + 24.0), 30.0);
+        return ui.add_enabled(enabled, |ui: &mut Ui| {
+            let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+            let down = resp.is_pointer_button_down_on();
+            let fill = if down {
+                fill.lerp_to_gamma(Color32::BLACK, 0.14)
+            } else if resp.hovered() {
+                fill.lerp_to_gamma(Color32::WHITE, 0.12)
+            } else {
+                fill
+            };
+            ui.painter().rect_filled(rect, t.radius, fill);
+            if resp.has_focus() {
+                ui.painter().rect_stroke(
+                    rect.expand(2.0),
+                    t.radius + 2.0,
+                    egui::Stroke::new(1.5, t.accent),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            let sink = vec2(0.0, if down { 1.0 } else { 0.0 });
+            ui.painter()
+                .galley(rect.center() - galley.size() / 2.0 + sink, galley, text_color);
+            resp
+        });
+    }
     ui.add_enabled(
         enabled,
         egui::Button::new(
