@@ -39,6 +39,7 @@ const SOURCES: &[(&str, &str)] = icons![
     "eye-off",
     "file-diff",
     "flask-conical",
+    "folder",
     "folder-git-2",
     "folder-open",
     "folder-plus",
@@ -190,7 +191,8 @@ pub fn tool_button_count(
                     Vec2::new(w, BADGE),
                 );
                 let tone = if enabled { tone } else { t.text_faint };
-                ui.painter().rect_filled(pill, BADGE / 2.0, t.tone_fill(tone));
+                ui.painter()
+                    .rect_filled(pill, BADGE / 2.0, t.tone_fill(tone));
                 ui.painter()
                     .galley(pill.center() - count.size() / 2.0, count, tone);
             }
@@ -234,7 +236,8 @@ pub fn tool_button_count(
                     Vec2::new(w, BADGE),
                 );
                 let tone = if enabled { tone } else { t.text_faint };
-                ui.painter().rect_filled(pill, BADGE / 2.0, t.tone_fill(tone));
+                ui.painter()
+                    .rect_filled(pill, BADGE / 2.0, t.tone_fill(tone));
                 ui.painter()
                     .galley(pill.center() - count.size() / 2.0, count, tone);
             }

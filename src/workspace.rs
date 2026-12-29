@@ -155,17 +155,27 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Active>> {
 }
 
 /// Makes `ws` the profile processes are started for (`None`: add nothing). Setting the same
-/// profile again keeps what was found out about it.
-pub fn activate(ws: Option<&Workspace>) {
+/// profile again keeps what was found out about it. Returns whether it is another one, or was
+/// edited.
+pub fn activate(ws: Option<&Workspace>) -> bool {
     let mut guard = lock();
     if guard.as_ref().map(|a| &a.ws) == ws {
-        return;
+        return false;
     }
     *guard = ws.map(|ws| Active {
         ws: ws.clone(),
         gh_token: None,
         local_identity: HashMap::new(),
     });
+    true
+}
+
+/// The `gh` account the active profile goes by, if it has one.
+pub fn github_user() -> Option<String> {
+    lock()
+        .as_ref()
+        .map(|a| a.ws.github_user.trim().to_owned())
+        .filter(|u| !u.is_empty())
 }
 
 /// The token of `user`'s `gh` login on github.com.
@@ -346,6 +356,33 @@ mod tests {
         assert_eq!(owning(&list, Path::new("/elsewhere/repo")), None);
         assert_eq!(next_id(&list), 4);
         assert_eq!(next_id(&[]), 1);
+    }
+
+    /// Commits, pushes and pulls all go through `run_logged`.
+    #[test]
+    fn logged_operations_go_by_the_profile() {
+        let dir = std::env::temp_dir().join(format!("gitcraft-ws-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).ok();
+        let ws = Workspace {
+            id: 1,
+            git_name: "Ana Work".to_owned(),
+            git_email: "ana@work.example".to_owned(),
+            ..Default::default()
+        };
+        activate(Some(&ws));
+        let log = crate::git::OpLog::default();
+        let id = log.begin("Commit", false);
+        let run = |args: &[&str]| crate::git::run_logged(Some(&dir), args, None, false, &log, id);
+        let done = run(&["init", "-q"])
+            .and_then(|_| run(&["commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "x"]))
+            .and_then(|_| run(&["log", "-1", "--format=%an <%ae>"]));
+        activate(None);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            done.as_deref().map(str::trim),
+            Ok("Ana Work <ana@work.example>")
+        );
     }
 
     #[test]

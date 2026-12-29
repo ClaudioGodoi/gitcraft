@@ -370,8 +370,11 @@ pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool, width: f32) -> Res
                 );
             }
             let sink = vec2(0.0, if down { 1.0 } else { 0.0 });
-            ui.painter()
-                .galley(rect.center() - galley.size() / 2.0 + sink, galley, text_color);
+            ui.painter().galley(
+                rect.center() - galley.size() / 2.0 + sink,
+                galley,
+                text_color,
+            );
             resp
         });
     }

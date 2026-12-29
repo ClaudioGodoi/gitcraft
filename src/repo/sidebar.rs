@@ -4,23 +4,22 @@
 use egui::{Align2, Rect, Response, Sense, Ui, pos2, vec2};
 
 use super::branch_filter::{Change, local_ref, remote_ref};
-use super::branch_tree::{self, LeafRow, TreeView};
+use super::branch_tree::{self, Entry};
 use super::pinned_sections::{Button, Header, Sections};
 use super::widgets;
 use super::{
     Action, Dialog, Refresh, RepoTab, Undo, compare_action, fast_forward_action, merge_action, ops,
     rebase_action,
 };
+use crate::forge::{self, Checks, Review};
 use crate::git::{self, Branch};
 use crate::gitflow::{self, Kind};
 use crate::icons;
+use crate::settings::Settings;
 use crate::theme::{self, Tokens};
 
 /// The pane's rows: a little taller than the file lists', 2 px more above and below.
 pub(super) const ROW_H: f32 = widgets::ROW_H + 4.0;
-/// How far in a remote's branches are, under their remote.
-const REMOTE_INDENT: f32 = 18.0;
-
 impl RepoTab {
     pub(super) fn sidebar(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
         let t = Tokens::get(ui.ctx());
@@ -50,149 +49,178 @@ impl RepoTab {
             scroll = scroll.vertical_scroll_offset(offset);
         }
         let mut sections = Sections::new(egui::Id::new(("sidebar-section", &self.path)));
-        let output = scroll
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+        let output = scroll.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
 
-                let local: Vec<&Branch> = self.refs.local.iter().filter(matches).collect();
-                let can_branch = idle && !self.refs.head.is_empty();
-                let open = sections.add(
-                    ui,
-                    Header {
-                        key: "local",
-                        icon: "laptop",
-                        title: "LOCAL",
-                        count: self.visible_count(local.iter().map(|b| local_ref(&b.name))),
-                        default_open: true,
-                        button: Some(Button {
-                            icon: "plus",
-                            tooltip: "New branch at HEAD…",
-                            action: can_branch.then(|| {
-                                Action::Dialog(Dialog::create_branch(&self.refs.head, "HEAD"))
-                            }),
+            let local: Vec<&Branch> = self.refs.local.iter().filter(matches).collect();
+            let can_branch = idle && !self.refs.head.is_empty();
+            let open = sections.add(
+                ui,
+                Header {
+                    key: "local",
+                    icon: "laptop",
+                    title: "LOCAL",
+                    count: self.visible_count(local.iter().map(|b| local_ref(&b.name))),
+                    default_open: true,
+                    button: Some(Button {
+                        icon: "plus",
+                        tooltip: "New branch at HEAD…",
+                        action: can_branch.then(|| {
+                            Action::Dialog(Dialog::create_branch(&self.refs.head, "HEAD"))
                         }),
-                    },
-                );
-                if open {
-                    let tree = branch_tree::build(local.iter().map(|b| (b.name.as_str(), *b)));
-                    let view = TreeView {
-                        id: egui::Id::new(("branch-folder", &self.path, "local")),
-                        filtering: !filter.is_empty(),
-                        indent: 0.0,
-                    };
-                    branch_tree::show(
-                        ui,
-                        &tree,
-                        &view,
-                        &|b: &&Branch| b.is_head,
-                        &mut |ui, row, b: &&Branch| self.local_branch_row(ui, acts, b, row, idle),
-                    );
-                }
-
-                self.gitflow_section(ui, acts, idle, &filter, &mut sections);
-                self.remotes_section(ui, acts, idle, &filter, &mut sections);
-                self.worktree_section(ui, acts, idle, &mut sections);
-                self.stash_section(ui, acts, idle, &mut sections);
-                self.pr_section(ui, acts, idle, &mut sections);
-
-                let tags: Vec<&Branch> = self.refs.tags.iter().filter(matches).collect();
-                if !tags.is_empty()
-                    && sections.add(
-                        ui,
-                        Header {
-                            key: "tags",
-                            icon: "tag",
-                            title: "TAGS",
-                            count: tags.len().to_string(),
-                            default_open: false,
-                            button: None,
-                        },
-                    )
-                {
-                    for tag in tags {
-                        let r = plain_row(ui, "tag", &tag.name, "");
-                        if r.clicked() {
-                            acts.push(Action::SelectHash(tag.target.clone()));
+                    }),
+                },
+            );
+            if open {
+                let names: Vec<&str> = local.iter().map(|b| b.name.as_str()).collect();
+                let folders = Settings::get(ui.ctx()).branch_folders;
+                let current = self.refs.current.clone().unwrap_or_default();
+                let mut closed: Option<usize> = None;
+                for e in branch_tree::entries(&names, folders) {
+                    // Inside a closed folder: not drawn.
+                    if closed.is_some_and(|d| e.depth() > d) {
+                        continue;
+                    }
+                    closed = None;
+                    match e {
+                        Entry::Folder {
+                            path,
+                            name,
+                            depth,
+                            count,
+                        } => {
+                            let here = current.starts_with(&format!("{path}/"));
+                            let id = folder_id(&self.path, "local", "", &path);
+                            let shown = folder_row(
+                                ui,
+                                id,
+                                &name,
+                                34.0,
+                                depth,
+                                count,
+                                here,
+                                !filter.is_empty(),
+                            );
+                            if !shown {
+                                closed = Some(depth);
+                            }
                         }
-                        egui::Popup::context_menu(&r)
-                            .style(crate::theme::menu_style)
-                            .show(|ui| {
-                                if ui.button("Copy name").clicked() {
-                                    ui.ctx().copy_text(tag.name.clone());
-                                }
-                                if let Some(remote) = self.default_remote() {
-                                    if ui
-                                        .add_enabled(
-                                            idle,
-                                            egui::Button::new(format!("Push to {remote}")),
-                                        )
-                                        .clicked()
-                                    {
-                                        acts.push(Action::Ops {
-                                            label: format!("Push tag {}", tag.name),
-                                            ops: ops(&[&[
-                                                "push",
-                                                &remote,
-                                                &format!("refs/tags/{}", tag.name),
-                                            ]]),
-                                            refresh: Refresh::All,
-                                        });
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            idle,
-                                            egui::Button::new(format!("Delete from {remote}…")),
-                                        )
-                                        .clicked()
-                                    {
-                                        acts.push(Action::Dialog(Dialog::confirm(
-                                            "Delete remote tag",
-                                            format!("Delete the tag “{}” from {remote}?", tag.name),
-                                            "Delete",
-                                            ops(&[&[
-                                                "push",
-                                                &remote,
-                                                "--delete",
-                                                &format!("refs/tags/{}", tag.name),
-                                            ]]),
-                                            None,
-                                        )));
-                                    }
-                                }
-                                ui.separator();
-                                if ui
-                                    .add_enabled(idle, egui::Button::new("Delete tag…"))
-                                    .clicked()
-                                {
-                                    acts.push(Action::Dialog(
-                                        Dialog::confirm(
-                                            "Delete tag",
-                                            format!("Delete the local tag “{}”?", tag.name),
-                                            "Delete",
-                                            ops(&[&["tag", "-d", &tag.name]]),
-                                            None,
-                                        )
-                                        .undo(
-                                            Undo::Custom {
-                                                undo: ops(&[&["tag", &tag.name, &tag.target]]),
-                                                redo: ops(&[&["tag", "-d", &tag.name]]),
-                                            },
-                                        ),
-                                    ));
-                                }
-                            });
+                        Entry::Branch { index, name, depth } => {
+                            if skip_hidden_row(ui) {
+                                continue;
+                            }
+                            if let Some(b) = local.get(index) {
+                                self.local_branch_row(ui, acts, b, &name, depth, idle);
+                            }
+                        }
                     }
                 }
-            });
+            }
+
+            self.gitflow_section(ui, acts, idle, &filter, &mut sections);
+            self.remotes_section(ui, acts, idle, &filter, &mut sections);
+            self.worktree_section(ui, acts, idle, &mut sections);
+            self.stash_section(ui, acts, idle, &mut sections);
+            self.pr_section(ui, acts, idle, &mut sections);
+
+            let tags: Vec<&Branch> = self.refs.tags.iter().filter(matches).collect();
+            if !tags.is_empty()
+                && sections.add(
+                    ui,
+                    Header {
+                        key: "tags",
+                        icon: "tag",
+                        title: "TAGS",
+                        count: tags.len().to_string(),
+                        default_open: false,
+                        button: None,
+                    },
+                )
+            {
+                for tag in tags {
+                    let r = plain_row(ui, "tag", &tag.name, "");
+                    if r.clicked() {
+                        acts.push(Action::SelectHash(tag.target.clone()));
+                    }
+                    egui::Popup::context_menu(&r)
+                        .style(crate::theme::menu_style)
+                        .show(|ui| {
+                            if ui.button("Copy name").clicked() {
+                                ui.ctx().copy_text(tag.name.clone());
+                            }
+                            if let Some(remote) = self.default_remote() {
+                                if ui
+                                    .add_enabled(
+                                        idle,
+                                        egui::Button::new(format!("Push to {remote}")),
+                                    )
+                                    .clicked()
+                                {
+                                    acts.push(Action::Ops {
+                                        label: format!("Push tag {}", tag.name),
+                                        ops: ops(&[&[
+                                            "push",
+                                            &remote,
+                                            &format!("refs/tags/{}", tag.name),
+                                        ]]),
+                                        refresh: Refresh::All,
+                                    });
+                                }
+                                if ui
+                                    .add_enabled(
+                                        idle,
+                                        egui::Button::new(format!("Delete from {remote}…")),
+                                    )
+                                    .clicked()
+                                {
+                                    acts.push(Action::Dialog(Dialog::confirm(
+                                        "Delete remote tag",
+                                        format!("Delete the tag “{}” from {remote}?", tag.name),
+                                        "Delete",
+                                        ops(&[&[
+                                            "push",
+                                            &remote,
+                                            "--delete",
+                                            &format!("refs/tags/{}", tag.name),
+                                        ]]),
+                                        None,
+                                    )));
+                                }
+                            }
+                            ui.separator();
+                            if ui
+                                .add_enabled(idle, egui::Button::new("Delete tag…"))
+                                .clicked()
+                            {
+                                acts.push(Action::Dialog(
+                                    Dialog::confirm(
+                                        "Delete tag",
+                                        format!("Delete the local tag “{}”?", tag.name),
+                                        "Delete",
+                                        ops(&[&["tag", "-d", &tag.name]]),
+                                        None,
+                                    )
+                                    .undo(Undo::Custom {
+                                        undo: ops(&[&["tag", &tag.name, &tag.target]]),
+                                        redo: ops(&[&["tag", "-d", &tag.name]]),
+                                    }),
+                                ));
+                            }
+                        });
+                }
+            }
+        });
         self.sidebar_jump = sections.show(ui, output.inner_rect, output.state.offset.y, acts);
     }
 
+    /// A local branch, `label` its name (its last part, in a folder) `depth` folders in.
     fn local_branch_row(
         &self,
         ui: &mut Ui,
         acts: &mut Vec<Action>,
         b: &Branch,
-        row: LeafRow<'_>,
+        label: &str,
+        depth: usize,
         idle: bool,
     ) {
         let (ahead, behind) = b.ahead_behind();
@@ -201,7 +229,7 @@ impl RepoTab {
             .worktrees
             .iter()
             .find(|w| !w.current && w.branch.as_deref() == Some(b.name.as_str()));
-        let has_pr = self.prs.iter().any(|p| p.branch == b.name);
+        let has_pr = self.has_pr(&b.name);
         let full = local_ref(&b.name);
         // The checked-out branch is always drawn.
         let eye = (!b.is_head).then(|| self.graph_filter.shows(&full));
@@ -220,7 +248,8 @@ impl RepoTab {
             });
         let (r, eye_clicked, update_clicked) = branch_row(
             ui,
-            row,
+            label,
+            depth as f32 * TREE_INDENT,
             b.is_head,
             ahead,
             behind,
@@ -240,7 +269,14 @@ impl RepoTab {
             });
         }
         let tip = match (b.upstream.is_empty(), b.upstream_gone()) {
-            (true, _) => "Not tracking a remote branch".to_owned(),
+            (true, _) => match &b.follows {
+                Some((from, there)) => {
+                    let from = forge::location(from).map_or_else(|| from.clone(), |(_, path)| path);
+                    let there = there.strip_prefix("refs/heads/").unwrap_or(there);
+                    format!("Follows {there} of {from}")
+                }
+                None => "Not tracking a remote branch".to_owned(),
+            },
             (false, true) => format!("{} was deleted on the remote", b.upstream),
             (false, false) => format!("Tracks {}", b.upstream),
         };
@@ -364,10 +400,7 @@ impl RepoTab {
         if updatable && !b.is_head {
             ui.separator();
             if ui
-                .add_enabled(
-                    idle,
-                    egui::Button::new(format!("Pull from {}", b.upstream)),
-                )
+                .add_enabled(idle, egui::Button::new(format!("Pull from {}", b.upstream)))
                 .on_hover_text("Fast-forward it from its remote, without switching to it")
                 .clicked()
             {
@@ -467,7 +500,7 @@ impl RepoTab {
             });
         }
         if let Some(forge) = self.forge {
-            let existing = self.prs.iter().find(|p| p.branch == b.name);
+            let existing = self.prs.iter().find(|p| p.local.as_ref() == Some(&b.name));
             match existing {
                 Some(pr) => {
                     if ui
@@ -595,7 +628,15 @@ impl RepoTab {
                 button: Some(Button {
                     icon: "plus",
                     tooltip: "Add a remote…",
-                    action: idle.then(|| Action::Dialog(Dialog::remote(None))),
+                    action: idle.then(|| {
+                        // Only a branch with commits can be pushed to a new repository.
+                        let branch = self
+                            .refs
+                            .current
+                            .clone()
+                            .filter(|_| !self.refs.head.is_empty());
+                        Action::Dialog(Dialog::add_remote(&self.name, branch))
+                    }),
                 }),
             },
         );
@@ -667,7 +708,7 @@ impl RepoTab {
                     });
                 }
                 if ui.add_enabled(idle, egui::Button::new("Edit…")).clicked() {
-                    acts.push(Action::Dialog(Dialog::remote(Some((remote.name.clone(), remote.url.clone())))));
+                    acts.push(Action::Dialog(Dialog::edit_remote(&remote.name, &remote.url)));
                 }
                 if ui.button("Copy URL").clicked() {
                     ui.ctx().copy_text(remote.url.clone());
@@ -689,46 +730,80 @@ impl RepoTab {
             if !expanded {
                 continue;
             }
-            let tree = branch_tree::build(branches.iter().map(|b| {
-                let short = b
-                    .name
-                    .strip_prefix(&format!("{}/", remote.name))
-                    .unwrap_or(&b.name);
-                (short, *b)
-            }));
-            let view = TreeView {
-                id: egui::Id::new(("branch-folder", &self.path, "remote", &remote.name)),
-                filtering: !filter.is_empty(),
-                indent: REMOTE_INDENT,
-            };
-            branch_tree::show(
-                ui,
-                &tree,
-                &view,
-                &|_: &&Branch| false,
-                &mut |ui, row, b: &&Branch| {
-                    self.remote_branch_row(ui, acts, &remote.name, b, row, idle);
-                },
-            );
+            let prefix = format!("{}/", remote.name);
+            let names: Vec<&str> = branches
+                .iter()
+                .map(|b| b.name.strip_prefix(&prefix).unwrap_or(&b.name))
+                .collect();
+            let folders = Settings::get(ui.ctx()).branch_folders;
+            let mut closed: Option<usize> = None;
+            for e in branch_tree::entries(&names, folders) {
+                // Inside a closed folder: not drawn.
+                if closed.is_some_and(|d| e.depth() > d) {
+                    continue;
+                }
+                closed = None;
+                let (index, label, depth) = match e {
+                    Entry::Folder {
+                        path,
+                        name,
+                        depth,
+                        count,
+                    } => {
+                        let id = folder_id(&self.path, "remote", &remote.name, &path);
+                        let shown = folder_row(
+                            ui,
+                            id,
+                            &name,
+                            52.0,
+                            depth,
+                            count,
+                            false,
+                            !filter.is_empty(),
+                        );
+                        if !shown {
+                            closed = Some(depth);
+                        }
+                        continue;
+                    }
+                    Entry::Branch { index, name, depth } => (index, name, depth),
+                };
+                if skip_hidden_row(ui) {
+                    continue;
+                }
+                let Some(b) = branches.get(index) else {
+                    continue;
+                };
+                self.remote_branch_row(ui, acts, &remote.name, b, &label, depth, idle);
+            }
         }
     }
 
+    /// A branch of `remote`, `label` its name (its last part, in a folder) `depth` folders in.
+    #[allow(clippy::too_many_arguments)]
     fn remote_branch_row(
         &self,
         ui: &mut Ui,
         acts: &mut Vec<Action>,
         remote: &str,
         b: &Branch,
-        row: LeafRow<'_>,
+        label: &str,
+        depth: usize,
         idle: bool,
     ) {
         let short = b
             .name
             .strip_prefix(&format!("{remote}/"))
             .unwrap_or(&b.name);
-        let has_pr = self.prs.iter().any(|p| p.branch == short);
+        let has_pr = self.prs.iter().any(|p| p.remote.as_ref() == Some(&b.name));
         let full = remote_ref(&b.name);
-        let (r, eye_clicked) = remote_row(ui, row, has_pr, self.graph_filter.shows(&full));
+        let (r, eye_clicked) = branch_row_indented(
+            ui,
+            label,
+            depth as f32 * TREE_INDENT,
+            has_pr,
+            self.graph_filter.shows(&full),
+        );
         if eye_clicked {
             acts.push(Action::BranchFilter(Change::Toggle(full.clone())));
         }
@@ -758,19 +833,13 @@ impl RepoTab {
                         acts.push(fast_forward_action(&b.name, current));
                     }
                     if ui
-                        .add_enabled(
-                            idle,
-                            egui::Button::new(format!("Merge into {current}")),
-                        )
+                        .add_enabled(idle, egui::Button::new(format!("Merge into {current}")))
                         .clicked()
                     {
                         acts.push(merge_action(&b.name, current));
                     }
                     if ui
-                        .add_enabled(
-                            idle,
-                            egui::Button::new(format!("Rebase {current} onto it")),
-                        )
+                        .add_enabled(idle, egui::Button::new(format!("Rebase {current} onto it")))
                         .clicked()
                     {
                         acts.push(rebase_action(&b.name, current));
@@ -793,14 +862,14 @@ impl RepoTab {
                     .clicked()
                 {
                     acts.push(Action::Dialog(Dialog::confirm(
-                    "Delete remote branch",
-                    format!(
-                        "Delete “{short}” from {remote}? This changes the remote for everyone.",
-                    ),
-                    "Delete",
-                    ops(&[&["push", remote, "--delete", short]]),
-                    None,
-                )));
+                        "Delete remote branch",
+                        format!(
+                            "Delete “{short}” from {remote}? This changes the remote for everyone.",
+                        ),
+                        "Delete",
+                        ops(&[&["push", remote, "--delete", short]]),
+                        None,
+                    )));
                 }
             });
     }
@@ -873,13 +942,12 @@ impl RepoTab {
         }
     }
 
-    fn pr_section(
-        &self,
-        ui: &mut Ui,
-        acts: &mut Vec<Action>,
-        idle: bool,
-        sections: &mut Sections,
-    ) {
+    /// Whether a local branch has a pull request open.
+    pub(super) fn has_pr(&self, branch: &str) -> bool {
+        self.prs.iter().any(|p| p.local.as_deref() == Some(branch))
+    }
+
+    fn pr_section(&self, ui: &mut Ui, acts: &mut Vec<Action>, idle: bool, sections: &mut Sections) {
         let Some(forge) = self.forge else { return };
         let t = Tokens::get(ui.ctx());
         let title = match forge {
@@ -927,7 +995,13 @@ impl RepoTab {
                 13.0,
                 if pr.draft { t.text_faint } else { t.success },
             );
-            let p = ui.painter_at(rect);
+            let checks = self.pr_checks.as_ref().map(|all| all.get(&pr.number));
+            let mut text_rect = rect;
+            if let Ok(Some(checks)) = checks {
+                text_rect.max.x -= 26.0;
+                checks_mark(ui, pos2(rect.right() - 14.0, y), checks);
+            }
+            let p = ui.painter_at(text_rect);
             p.text(
                 pos2(rect.left() + 48.0, y - 7.0),
                 Align2::LEFT_CENTER,
@@ -935,36 +1009,53 @@ impl RepoTab {
                 egui::FontId::proportional(12.5),
                 t.text,
             );
+            let review = pr.review.map(|review| match review {
+                Review::Approved => ("Approved", t.success),
+                Review::ChangesRequested => ("Changes requested", t.danger),
+                Review::Required => ("Review required", t.warning),
+            });
+            // The review first: the names after it are what a narrow pane cuts.
+            let small = egui::FontId::proportional(11.0);
+            let mut left = pos2(rect.left() + 48.0, y + 8.0);
+            if let Some((text, color)) = review {
+                let drawn = p.text(left, Align2::LEFT_CENTER, text, small.clone(), color);
+                left.x = drawn.right();
+            }
             let sub = format!(
-                "{} · {}{}",
+                "{}{} · {}{}",
+                if review.is_some() { " · " } else { "" },
                 pr.branch,
                 pr.author,
                 if pr.draft { " · draft" } else { "" }
             );
-            p.text(
-                pos2(rect.left() + 48.0, y + 8.0),
-                Align2::LEFT_CENTER,
-                sub,
-                egui::FontId::proportional(11.0),
-                t.text_faint,
-            );
-            let r = r.on_hover_text(format!("{}\nDouble-click to open in the browser", pr.url));
-            // The branch's tip, local or on a remote.
+            p.text(left, Align2::LEFT_CENTER, sub, small, t.text_faint);
+            let r = r.on_hover_ui(|ui| {
+                ui.strong(&pr.title);
+                ui.label(&pr.url);
+                match checks {
+                    Ok(Some(checks)) => {
+                        ui.label(checks.summary());
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        let e = e.lines().next().unwrap_or_default();
+                        ui.label(format!("Its checks couldn't be read: {e}"));
+                    }
+                }
+                ui.label("Double-click to open in the browser");
+            });
+            // The branch's tip, local or on a remote; for a fork's, its commit if it's here.
             let target = self
                 .refs
                 .local
                 .iter()
-                .find(|b| b.name == pr.branch)
+                .find(|b| pr.local.as_ref() == Some(&b.name))
                 .or_else(|| {
-                    self.refs
-                        .remotes
-                        .iter()
-                        .flat_map(|(_, l)| l.iter())
-                        .find(|b| {
-                            b.name.split_once('/').map(|(_, n)| n) == Some(pr.branch.as_str())
-                        })
+                    let mut remote = self.refs.remotes.iter().flat_map(|(_, l)| l.iter());
+                    remote.find(|b| pr.remote.as_ref() == Some(&b.name))
                 })
-                .map(|b| b.target.clone());
+                .map(|b| b.target.clone())
+                .or_else(|| self.index.contains_key(&pr.head).then(|| pr.head.clone()));
             if r.double_clicked() {
                 acts.push(Action::OpenUrl(pr.url.clone()));
             } else if r.clicked()
@@ -978,23 +1069,45 @@ impl RepoTab {
                     if ui.button("Open in the browser").clicked() {
                         acts.push(Action::OpenUrl(pr.url.clone()));
                     }
+                    if matches!(checks, Ok(Some(_)))
+                        && ui.button("Open its checks in the browser").clicked()
+                    {
+                        acts.push(Action::OpenUrl(format!("{}/checks", pr.url)));
+                    }
+                    let name = match (&pr.local, &pr.remote) {
+                        (Some(local), _) => local.clone(),
+                        (None, Some(_)) => pr.branch.clone(),
+                        (None, None) => forge::fork_branch_name(pr, &self.refs),
+                    };
+                    let current = self.refs.current.as_ref() == Some(&name);
                     if ui
-                        .add_enabled(idle, egui::Button::new(format!("Check out {}", pr.branch)))
+                        .add_enabled(
+                            idle && !current,
+                            egui::Button::new(format!("Check out {name}")),
+                        )
                         .clicked()
                     {
-                        if self.refs.local.iter().any(|b| b.name == pr.branch) {
-                            acts.push(Action::Checkout(pr.branch.clone()));
-                        } else {
-                            let remote =
-                                self.default_remote().unwrap_or_else(|| "origin".to_owned());
-                            acts.push(Action::CheckoutRemote(format!("{remote}/{}", pr.branch)));
-                        }
+                        acts.push(Action::CheckoutPr(pr.number));
                     }
                     if ui.button("Copy URL").clicked() {
                         ui.ctx().copy_text(pr.url.clone());
                     }
                 });
         }
+    }
+}
+
+/// How a pull request's checks went, as GitHub marks it: a cross if any failed, a dot while some
+/// run, else a tick.
+fn checks_mark(ui: &Ui, center: egui::Pos2, checks: &Checks) {
+    let t = Tokens::get(ui.ctx());
+    let rect = Rect::from_center_size(center, vec2(16.0, 16.0));
+    if !checks.failed.is_empty() {
+        icons::paint(ui, rect, "x", 13.0, t.danger);
+    } else if !checks.running.is_empty() {
+        ui.painter().circle_filled(center, 3.5, t.warning);
+    } else {
+        icons::paint(ui, rect, "check", 13.0, t.success);
     }
 }
 
@@ -1212,7 +1325,8 @@ impl RepoTab {
 #[allow(clippy::too_many_arguments)]
 fn branch_row(
     ui: &mut Ui,
-    row: LeafRow<'_>,
+    name: &str,
+    indent: f32,
     is_head: bool,
     ahead: u32,
     behind: u32,
@@ -1258,7 +1372,7 @@ fn branch_row(
         right = r.left() - 4.0;
     }
     let shown = eye.unwrap_or(true);
-    let icon_rect = Rect::from_center_size(pos2(rect.left() + 34.0 + row.indent, y), vec2(16.0, 16.0));
+    let icon_rect = Rect::from_center_size(pos2(rect.left() + 34.0 + indent, y), vec2(16.0, 16.0));
     if is_head {
         icons::paint(ui, icon_rect, "check", 14.0, t.accent);
     } else {
@@ -1305,7 +1419,11 @@ fn branch_row(
             painter.rect_filled(pill, H / 2.0, t.tone_fill(tone));
             let ir = Rect::from_center_size(pos2(pill.left() + 10.0, y), vec2(10.0, 10.0));
             icons::paint(ui, ir, icon, 10.0, tone);
-            painter.galley(pos2(ir.right() + 2.0, y - galley.size().y / 2.0), galley, tone);
+            painter.galley(
+                pos2(ir.right() + 2.0, y - galley.size().y / 2.0),
+                galley,
+                tone,
+            );
             right = pill.left() - 4.0;
         }
     }
@@ -1320,9 +1438,9 @@ fn branch_row(
             pos2(right, rect.bottom()),
         ))
         .text(
-            pos2(rect.left() + 48.0 + row.indent, y),
+            pos2(rect.left() + 48.0 + indent, y),
             Align2::LEFT_CENTER,
-            row.name,
+            name,
             font,
             if shown { t.text } else { t.text_faint },
         );
@@ -1351,9 +1469,14 @@ fn eye_button(ui: &mut Ui, row: &Response, rect: Rect, shown: bool) -> (f32, boo
     (r.left() - 4.0, b.clicked())
 }
 
-/// A remote's branch: the icon and the name, in from its remote, with its eye (see
-/// [`eye_button`]).
-fn remote_row(ui: &mut Ui, row: LeafRow<'_>, has_pr: bool, shown: bool) -> (Response, bool) {
+/// A remote's branch, one level in under its remote, with its eye (see [`eye_button`]).
+fn branch_row_indented(
+    ui: &mut Ui,
+    name: &str,
+    indent: f32,
+    has_pr: bool,
+    shown: bool,
+) -> (Response, bool) {
     let t = Tokens::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
     if resp.hovered() {
@@ -1363,7 +1486,7 @@ fn remote_row(ui: &mut Ui, row: LeafRow<'_>, has_pr: bool, shown: bool) -> (Resp
     let (mut right, eye_clicked) = eye_button(ui, &resp, rect, shown);
     icons::paint(
         ui,
-        Rect::from_center_size(pos2(rect.left() + 34.0 + row.indent, y), vec2(16.0, 16.0)),
+        Rect::from_center_size(pos2(rect.left() + 52.0 + indent, y), vec2(16.0, 16.0)),
         "git-branch",
         13.0,
         t.text_faint,
@@ -1374,13 +1497,100 @@ fn remote_row(ui: &mut Ui, row: LeafRow<'_>, has_pr: bool, shown: bool) -> (Resp
         right = ir.left() - 6.0;
     }
     ui.painter_at(rect.with_max_x(right)).text(
-        pos2(rect.left() + 48.0 + row.indent, y),
+        pos2(rect.left() + 66.0 + indent, y),
         Align2::LEFT_CENTER,
-        row.name,
+        name,
         egui::FontId::proportional(12.5),
         if shown { t.text } else { t.text_faint },
     );
     (resp, eye_clicked)
+}
+
+/// How much further in each level of branch folders is.
+const TREE_INDENT: f32 = 14.0;
+
+/// Tells a folder of branches apart, wherever it is drawn: `list` is `local` or `remote`.
+fn folder_id(repo: &std::path::Path, list: &str, remote: &str, folder: &str) -> egui::Id {
+    egui::Id::new(("branch-folders", repo, list, remote, folder))
+}
+
+/// Takes the room of a branch's row that is scrolled out of view, without drawing it: with
+/// hundreds of branches, drawing each one on every frame adds up. Returns whether it was.
+fn skip_hidden_row(ui: &mut Ui) -> bool {
+    let size = vec2(ui.available_width(), ROW_H);
+    let hidden = !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size));
+    if hidden {
+        ui.allocate_exact_size(size, Sense::hover());
+    }
+    hidden
+}
+
+/// A folder of branches: chevron, folder, name, how many branches it holds. `icon_x` is where
+/// a branch row's icon sits at the top level, `depth` how many folders in. Starts closed, open
+/// when it holds the checked-out branch (`here`); always open while the list is filtered.
+/// Remembered per folder. Returns whether it is open.
+#[allow(clippy::too_many_arguments)]
+fn folder_row(
+    ui: &mut Ui,
+    id: egui::Id,
+    name: &str,
+    icon_x: f32,
+    depth: usize,
+    count: usize,
+    here: bool,
+    filtering: bool,
+) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let mut open = ui.data_mut(|d| d.get_persisted::<bool>(id)).unwrap_or(here);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 0.0, t.hover);
+    }
+    if resp.clicked() && !filtering {
+        open = !open;
+        ui.data_mut(|d| d.insert_persisted(id, open));
+    }
+    let open = open || filtering;
+    let y = rect.center().y;
+    let x = rect.left() + icon_x + depth as f32 * TREE_INDENT;
+    icons::paint(
+        ui,
+        Rect::from_center_size(pos2(x - 14.0, y), vec2(12.0, 12.0)),
+        if open {
+            "chevron-down"
+        } else {
+            "chevron-right"
+        },
+        11.0,
+        if here { t.accent } else { t.text_faint },
+    );
+    icons::paint(
+        ui,
+        Rect::from_center_size(pos2(x, y), vec2(16.0, 16.0)),
+        if open { "folder-open" } else { "folder" },
+        13.0,
+        t.text_dim,
+    );
+    let p = ui.painter_at(rect);
+    let n = p.text(
+        pos2(rect.right() - 10.0, y),
+        Align2::RIGHT_CENTER,
+        count.to_string(),
+        theme::medium(11.0),
+        t.text_faint,
+    );
+    p.with_clip_rect(rect.with_max_x(n.left() - 6.0)).text(
+        pos2(x + 14.0, y),
+        Align2::LEFT_CENTER,
+        name,
+        if here {
+            theme::semibold(12.5)
+        } else {
+            egui::FontId::proportional(12.5)
+        },
+        if here { t.text } else { t.text_dim },
+    );
+    open
 }
 
 /// An icon, a name and optional faint text after it.

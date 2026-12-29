@@ -72,6 +72,10 @@ so your config, credentials and hooks apply as usual.
 
 **Branches, remotes, worktrees, stashes, tags** (left)
 
+- Branches grouped into folders by the `/` in their names (`feature/login` inside `feature`,
+  at any depth), folders on top and the branches in no folder below; each folder shows how many
+  it holds and remembers whether it was left open. Filtering opens them all. A setting turns it
+  off.
 - Local branches with commits to pull / push as red badges; right-click: check out (or in a new
   worktree), fast-forward, merge into / (interactively) rebase onto the current branch, push,
   create a pull request, rename, delete…
@@ -80,13 +84,17 @@ so your config, credentials and hooks apply as usual.
 - The right pane's Log tab shows every operation's git commands and their output live, progress
   included (handy for big pushes, pulls and rebases). While one runs, the repository's tab and
   window turn red: leave its files alone until it's done.
-- Remotes: add, edit (name and URL), fetch one, remove; their branches below each.
+- Remotes: add, edit (name and URL), fetch one, remove; their branches below each. With the
+  GitHub CLI (`gh`) installed, adding one can create the repository on GitHub: in your account or
+  an organization, private or public, pushing the checked-out branch to it.
 - Worktrees: add (existing or new branch), open in a tab, open a terminal there, lock, remove,
   prune.
 - Stashes: stash (with a message, untracked files included), see what a stash holds, apply, pop,
   drop.
 - Pull / merge requests of GitHub (through `gh`) or GitLab (through `glab`): list, open in the
-  browser, check out, create from a branch.
+  browser, check out, create from a branch. On GitHub, each with its review and how its checks
+  (CI) went, and those from forks check out too, with no remote to add: _Pull_ and _Push_ go to
+  the fork, when its author allows it.
 - Tags: create (light or annotated, optionally pushed), push, delete locally or on the remote.
 - Git flow, without git-flow installed: set it up (the same `gitflow.*` config git-flow uses, so
   both work on a repository), then start and finish feature, release and hotfix branches from
@@ -149,6 +157,11 @@ so your config, credentials and hooks apply as usual.
   real pseudo-terminal (ConPTY on Windows) with colours, scrollback, mouse selection and copy
   (Ctrl+C with a selection, Ctrl+Shift+C or right-click).
 - Command palette (Ctrl+P): every action and branch, fuzzy matched.
+- With the GitHub CLI (`gh`) signed in, its account at the top right. When there are several, click
+  it to give the open repository one of its own; the rest use the active one, which the same menu
+  switches. Pull requests and new repositories go through it, and so do git's pushes, pulls and
+  clones on GitHub over HTTPS (a setting; a user in the remote's URL goes first). Only the
+  account's name is remembered: the tokens stay in `gh`.
 - Manual (F1, or the book in the title bar): what each part does and every keyboard shortcut.
 - Avatars: on a GitHub repository, the authors' GitHub accounts (through `gh` when installed, else
   GitHub's API); on GitLab, the host's avatar API; elsewhere Gravatar (a hash of the email).
@@ -157,7 +170,8 @@ so your config, credentials and hooks apply as usual.
   notifications, update check, code themes, background fetch, editor command, default shell and
   terminal font size, saved identities.
 - On macOS and Linux, ssh's questions (a password, a key's passphrase, trusting a new host) come
-  up in a dialog: gitcraft is ssh's `SSH_ASKPASS`.
+  up in a dialog: gitcraft is ssh's `SSH_ASKPASS`. The fetch in the background never asks: ssh
+  gets a no at once (it never waits in a terminal), and that fetch just fails.
 - Checks GitHub every 12 hours for a newer release and shows a pill to download it (can be turned
   off).
 - Toasts, and a desktop notification when a long operation ends while the window is in the
@@ -201,7 +215,7 @@ cargo test
 
 Linux needs the usual eframe system packages (e.g. `libxkbcommon-dev`, `libgtk-3-dev` for the
 file dialogs, `libdbus-1-dev` for notifications). Pull requests need the GitHub CLI (`gh`) or
-GitLab CLI (`glab`), logged in.
+GitLab CLI (`glab`), logged in; creating repositories on GitHub needs `gh`.
 
 ### Looking at the UI headlessly
 
@@ -223,7 +237,8 @@ was made this way, on a demo repository.
 | ------------------------ | ---------------------------------------------------------------------------------- |
 | `src/git.rs`             | `git` CLI wrapper and output parsing (refs, log, status, stashes, remotes, search) |
 | `src/graph.rs`           | lane layout for the commit graph                                                   |
-| `src/forge.rs`           | pull / merge requests through `gh` and `glab`                                      |
+| `src/forge.rs`           | pull / merge requests through `gh` and `glab`, new GitHub repositories             |
+| `src/gh_account.rs`      | the pill with the account of `gh`, each repository's own, and switching the active |
 | `src/avatars.rs`         | avatars from GitHub, GitLab or Gravatar, cached on disk                            |
 | `src/update.rs`          | new-release check                                                                  |
 | `src/desktop_entry.rs`   | applications menu entry for the AppImage                                           |

@@ -275,7 +275,9 @@ impl RepoTab {
         {
             ui.data_mut(|d| d.insert_temp(to_top_id, true));
         }
-        let to_top = ui.data_mut(|d| d.remove_temp::<bool>(to_top_id)).unwrap_or(false);
+        let to_top = ui
+            .data_mut(|d| d.remove_temp::<bool>(to_top_id))
+            .unwrap_or(false);
         if to_top {
             self.scroll_to = None;
         }
@@ -328,7 +330,6 @@ impl RepoTab {
             ui.data_mut(|d| d.insert_temp(to_top_id, true));
             ui.ctx().request_repaint();
         }
-
     }
 
     /// Graph row `i` with its clicks (Ctrl+click compares) and right-click menu.
@@ -834,8 +835,7 @@ impl RepoTab {
                                     t.hover,
                                 );
                             }
-                            let pr = b.kind == BadgeKind::Branch
-                                && self.prs.iter().any(|p| p.branch == b.label);
+                            let pr = b.kind == BadgeKind::Branch && self.has_pr(&b.label);
                             ref_pill(ui, ui.painter(), slot.left_center(), b, lane, slot_w, pr);
                             let hint = match self.pill_checkout(b) {
                                 _ if b.head => "checked out",
@@ -1043,8 +1043,7 @@ impl RepoTab {
             let more = badges.len() - 1;
             let more_w = if more > 0 { 28.0 } else { 0.0 };
             let max_w = cols.refs - 10.0 - AVATAR_D - 8.0 - more_w - 14.0;
-            let has_pr =
-                first.kind == BadgeKind::Branch && self.prs.iter().any(|p| p.branch == first.label);
+            let has_pr = first.kind == BadgeKind::Branch && self.has_pr(&first.label);
             let pill = ref_pill(
                 ui,
                 &rp,
@@ -1449,16 +1448,25 @@ fn back_to_top_button(ui: &mut Ui, view: Rect, offset: f32) -> bool {
         view.bottom() - 18.0 - SIZE / 2.0 + (1.0 - opacity) * 8.0,
     );
     let rect = Rect::from_center_size(center, vec2(SIZE, SIZE));
-    let sense = if shown { Sense::click() } else { Sense::hover() };
+    let sense = if shown {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let resp = ui
         .interact(rect, id, sense)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = shown && resp.hovered();
-    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), hovered, 0.12);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(id.with("hover"), hovered, 0.12);
     let fade = |c: Color32| c.gamma_multiply(opacity);
     let p = ui.painter().clone();
     p.circle_filled(center + vec2(0.0, 1.5), SIZE / 2.0 + 1.0, fade(t.shadow));
-    let fill = egui::lerp(egui::Rgba::from(t.chrome)..=egui::Rgba::from(t.hover), hover);
+    let fill = egui::lerp(
+        egui::Rgba::from(t.chrome)..=egui::Rgba::from(t.hover),
+        hover,
+    );
     p.circle(
         center,
         SIZE / 2.0,

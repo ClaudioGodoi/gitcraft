@@ -65,8 +65,12 @@ pub struct Settings {
     pub pin_changes: bool,
     /// Every other row of the graph a shade darker.
     pub zebra_rows: bool,
+    /// Branches in the left pane grouped into folders by the `/` in their names.
+    pub branch_folders: bool,
     /// Background fetch interval in minutes; 0 turns it off.
     pub auto_fetch_minutes: u32,
+    /// Git signs in to GitHub over HTTPS as the account of `gh`, not with its own helper.
+    pub gh_sign_in: bool,
     /// Load avatars: GitHub / GitLab accounts on repositories hosted there, Gravatar otherwise.
     pub avatars: bool,
     /// Command that opens a folder or file in the user's editor.
@@ -113,7 +117,9 @@ impl Default for Settings {
             files_as_tree: false,
             pin_changes: true,
             zebra_rows: true,
+            branch_folders: true,
             auto_fetch_minutes: 10,
+            gh_sign_in: true,
             avatars: true,
             editor: "code".to_owned(),
             notifications: true,
@@ -303,6 +309,9 @@ impl Settings {
                 ui.checkbox(&mut self.zebra_rows, "Shade every other row");
             });
             ui.end_row();
+            ui.label("Branches");
+            ui.checkbox(&mut self.branch_folders, "Group them into folders by the / in their names");
+            ui.end_row();
             ui.label("Avatars");
             ui.checkbox(&mut self.avatars, "Load from GitHub, GitLab or Gravatar")
                 .on_hover_text("On a GitHub repository, its commit list says which account each author is; on GitLab, the host is asked by email. Other authors: an MD5 hash of the email goes to gravatar.com. Cached on disk.");
@@ -352,6 +361,10 @@ impl Settings {
                         );
                         ui.label(RichText::new("0 = off").color(t.text_faint).small());
                     });
+                    ui.end_row();
+                    ui.label("GitHub");
+                    ui.checkbox(&mut self.gh_sign_in, "Push, pull and clone as the account of gh")
+                        .on_hover_text("The one at the top right (the profile's, if it has one), over HTTPS. Turned off, git signs in on its own (Git Credential Manager…). A user in a remote's URL goes first; ssh is as ever.");
                     ui.end_row();
                     ui.label("Editor command");
                     ui.add(

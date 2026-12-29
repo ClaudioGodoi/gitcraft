@@ -1,6 +1,7 @@
 //! Thin wrapper over the `git` command line. Every call shells out to the installed git, so
 //! gitcraft behaves exactly like the user's own git (config, credentials, hooks).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -91,13 +92,70 @@ pub struct Credentials {
 /// asks them to store what this one gave.
 const ENV_HELPER: &str = "credential.helper=!f() { test \"$1\" = get && echo \"username=$GITCRAFT_GIT_USERNAME\" && echo \"password=$GITCRAFT_GIT_PASSWORD\"; }; f";
 
-/// [`run`], answering a credential request with `creds` when given.
+/// How a git command signs in to HTTPS remotes, when it isn't only up to git.
+#[derive(Clone)]
+pub enum SignIn {
+    /// With what was typed, after git's own helpers.
+    Typed(Credentials),
+    /// On these hosts, with the accounts of `gh`.
+    Gh(Vec<GhHost>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GhHost {
+    pub host: String,
+    /// Whose account; `None` for the one `gh` uses there.
+    pub login: Option<String>,
+}
+
+/// Arguments that make a git command sign in to `host` over HTTPS as `gh` does, or as another of
+/// its accounts. The login goes through a shell: see `Login::is_plain`.
+pub fn gh_sign_in(host: &str, login: Option<&str>) -> Vec<String> {
+    let key = format!("credential.https://{host}");
+    let helper = match login {
+        None => "gh auth git-credential".to_owned(),
+        // The token goes from gh to git, never in a command line.
+        Some(login) => format!(
+            "f() {{ test \"$1\" = get || return 0; \
+             t=$(gh auth token --hostname {host} --user {login}) && \
+             printf 'username=%s\\npassword=%s\\n' {login} \"$t\"; }}; f"
+        ),
+    };
+    [
+        // Emptied, a user set for the host doesn't get in the way of gh's.
+        format!("{key}.username="),
+        // The empty one drops the helpers configured before it, which would answer first.
+        format!("{key}.helper="),
+        format!("{key}.helper=!{helper}"),
+    ]
+    .into_iter()
+    .flat_map(|config| ["-c".to_owned(), config])
+    .collect()
+}
+
+/// [`run`], signing in as `sign_in` says when given.
 pub fn run_with(
     dir: Option<&Path>,
     args: &[&str],
-    creds: Option<&Credentials>,
+    sign_in: Option<&SignIn>,
 ) -> Result<String, String> {
-    run_inner(dir, args, &[0], creds, true)
+    run_inner(dir, args, &[0], sign_in, true)
+}
+
+/// Makes `cmd` sign in as `sign_in` says; for before the command's own arguments.
+fn apply_sign_in(cmd: &mut Command, sign_in: Option<&SignIn>) {
+    match sign_in {
+        Some(SignIn::Typed(c)) => {
+            cmd.args(["-c", ENV_HELPER]);
+            cmd.env("GITCRAFT_GIT_USERNAME", &c.username);
+            cmd.env("GITCRAFT_GIT_PASSWORD", &c.password);
+        }
+        Some(SignIn::Gh(hosts)) => {
+            let accounts = hosts.iter().map(|h| (&h.host, h.login.as_deref()));
+            cmd.args(accounts.flat_map(|(host, login)| gh_sign_in(host, login)));
+        }
+        None => {}
+    }
 }
 
 /// Whether `err` says git needed a username / password it couldn't get or that were refused.
@@ -121,22 +179,20 @@ fn run_inner(
     dir: Option<&Path>,
     args: &[&str],
     ok: &[i32],
-    creds: Option<&Credentials>,
+    sign_in: Option<&SignIn>,
     ask: bool,
 ) -> Result<String, String> {
     let mut cmd = git_cmd();
     if ask {
         crate::askpass::apply(&mut cmd);
+    } else {
+        crate::askpass::decline(&mut cmd);
     }
     if let Some(dir) = dir {
         cmd.arg("-C").arg(dir);
     }
     crate::workspace::apply_git(&mut cmd, dir, args);
-    if let Some(c) = creds {
-        cmd.args(["-c", ENV_HELPER]);
-        cmd.env("GITCRAFT_GIT_USERNAME", &c.username);
-        cmd.env("GITCRAFT_GIT_PASSWORD", &c.password);
-    }
+    apply_sign_in(&mut cmd, sign_in);
     cmd.args(args);
     let out = cmd
         .output()
@@ -334,39 +390,40 @@ fn pump(mut r: impl std::io::Read, log: &OpLog, id: u64, kind: LogKind, keep: &m
 pub fn run_logged(
     dir: Option<&Path>,
     args: &[&str],
-    creds: Option<&Credentials>,
+    sign_in: Option<&SignIn>,
     ask: bool,
     log: &OpLog,
     id: u64,
 ) -> Result<String, String> {
     use std::process::Stdio;
     let mut args: Vec<&str> = args.to_vec();
-    let progress = matches!(args.first(), Some(&("push" | "pull" | "fetch")))
+    // After any `-c key=value` in front (the first push to a repository just created).
+    let at = args.iter().step_by(2).take_while(|a| **a == "-c").count() * 2;
+    let progress = matches!(args.get(at), Some(&("push" | "pull" | "fetch")))
         && !args
             .iter()
             .any(|a| matches!(*a, "--quiet" | "-q" | "--progress"));
     if progress {
-        args.insert(1, "--progress");
+        args.insert(at + 1, "--progress");
     }
     log.line(
         id,
         LogKind::Command,
-        format!("git {}", args.join(" ")),
+        format!("git {}", args.get(at..).unwrap_or_default().join(" ")),
         false,
     );
 
     let mut cmd = git_cmd();
     if ask {
         crate::askpass::apply(&mut cmd);
+    } else {
+        crate::askpass::decline(&mut cmd);
     }
     if let Some(dir) = dir {
         cmd.arg("-C").arg(dir);
     }
-    if let Some(c) = creds {
-        cmd.args(["-c", ENV_HELPER]);
-        cmd.env("GITCRAFT_GIT_USERNAME", &c.username);
-        cmd.env("GITCRAFT_GIT_PASSWORD", &c.password);
-    }
+    crate::workspace::apply_git(&mut cmd, dir, &args);
+    apply_sign_in(&mut cmd, sign_in);
     cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -418,9 +475,9 @@ pub fn run_logged(
 }
 
 /// `git clone url dest`, run from `dest`'s parent.
-pub fn clone(url: &str, dest: &Path, creds: Option<&Credentials>) -> Result<(), String> {
+pub fn clone(url: &str, dest: &Path, sign_in: Option<&SignIn>) -> Result<(), String> {
     let dest = dest.to_string_lossy();
-    run_with(None, &["clone", "--", url, &dest], creds).map(|_| ())
+    run_with(None, &["clone", "--", url, &dest], sign_in).map(|_| ())
 }
 
 /// The folder name `git clone` would pick for `url`.
@@ -447,7 +504,7 @@ pub fn init(path: &Path) -> Result<(), String> {
     run(Some(path), &["init"]).map(|_| ())
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Branch {
     /// Short name, e.g. `main` or `origin/main`.
     pub name: String,
@@ -456,6 +513,9 @@ pub struct Branch {
     pub upstream: String,
     /// e.g. `[ahead 1, behind 2]`.
     pub track: String,
+    /// What a local branch with no `upstream` here is set to pull from, if anything: a remote's
+    /// name or URL, and the ref there. A pull request's branch in a fork, for one.
+    pub follows: Option<(String, String)>,
 }
 
 impl Branch {
@@ -518,6 +578,7 @@ pub fn refs(repo: &Path) -> Result<Refs, String> {
             is_head: head == "*",
             upstream: upstream.to_owned(),
             track: track.to_owned(),
+            follows: None,
         };
         if full.starts_with("refs/heads/") {
             if branch.is_head {
@@ -537,10 +598,47 @@ pub fn refs(repo: &Path) -> Result<Refs, String> {
             refs.tags.push(branch);
         }
     }
+    if refs.local.iter().any(|b| b.upstream.is_empty()) {
+        let mut follows = followed(repo);
+        for b in refs.local.iter_mut().filter(|b| b.upstream.is_empty()) {
+            b.follows = follows.remove(&b.name);
+        }
+    }
     refs.head = run(Some(repo), &["rev-parse", "--verify", "-q", "HEAD"])
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
     Ok(refs)
+}
+
+/// The remote (name or URL) and ref each local branch is set to pull from.
+fn followed(repo: &Path) -> HashMap<String, (String, String)> {
+    let out = run(
+        Some(repo),
+        &[
+            "config",
+            "-z",
+            "--get-regexp",
+            r"^branch\..*\.(remote|merge)$",
+        ],
+    )
+    .unwrap_or_default();
+    let mut found: HashMap<String, (String, String)> = HashMap::new();
+    for entry in out.split('\0') {
+        let Some((key, value)) = entry.split_once('\n') else {
+            continue;
+        };
+        let Some((name, key)) = key
+            .strip_prefix("branch.")
+            .and_then(|rest| rest.rsplit_once('.'))
+        else {
+            continue;
+        };
+        let (remote, merge) = found.entry(name.to_owned()).or_default();
+        let slot = if key == "remote" { remote } else { merge };
+        *slot = value.to_owned();
+    }
+    found.retain(|_, (remote, merge)| !remote.is_empty() && !merge.is_empty());
+    found
 }
 
 #[derive(Clone, Debug, Default)]

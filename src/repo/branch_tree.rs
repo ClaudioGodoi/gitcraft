@@ -1,318 +1,184 @@
-//! Branch names as a tree: `docs/accuracy/gearbox` is a branch in a folder in a folder.
-//!
-//! Folders start collapsed. The ones opened are saved with the app, per repository.
+//! Branch names as folders: `feature/login/form` is the branch `form` in the folder `login` in
+//! the folder `feature`, as the left pane shows them (a setting): folders on top, the branches
+//! in no folder below them.
 
-use egui::{Align2, Id, Rect, Response, Sense, Ui, pos2, vec2};
-
-use super::sidebar::ROW_H;
-use crate::icons;
-use crate::theme::{self, Tokens};
-
-/// How much further in each level of folders is.
-const INDENT: f32 = 14.0;
-
-#[derive(Debug, PartialEq)]
-pub(super) enum Node<'a, T> {
-    Folder(Folder<'a, T>),
-    Leaf { name: &'a str, item: T },
+/// One row of the tree, in the order the rows are drawn.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Entry {
+    /// `path` is the folder's whole name (`feature/login`), which tells it apart; `count` the
+    /// branches in it at any depth.
+    Folder {
+        path: String,
+        name: String,
+        depth: usize,
+        count: usize,
+    },
+    /// `index` into the names the tree was built from; `name` the part after the last folder.
+    Branch {
+        index: usize,
+        name: String,
+        depth: usize,
+    },
 }
 
-#[derive(Debug, PartialEq)]
-pub(super) struct Folder<'a, T> {
-    pub name: &'a str,
-    /// The folder's whole path, which is what identifies it: `docs/accuracy`.
-    pub path: &'a str,
-    pub children: Vec<Node<'a, T>>,
-}
-
-impl<T> Folder<'_, T> {
-    /// How many branches are in here, at any depth.
-    pub fn leaves(&self) -> usize {
-        self.children
-            .iter()
-            .map(|node| match node {
-                Node::Folder(folder) => folder.leaves(),
-                Node::Leaf { .. } => 1,
-            })
-            .sum()
-    }
-
-    /// Whether a branch in here, at any depth, satisfies `pred`.
-    pub fn any(&self, pred: &impl Fn(&T) -> bool) -> bool {
-        self.children.iter().any(|node| match node {
-            Node::Folder(folder) => folder.any(pred),
-            Node::Leaf { item, .. } => pred(item),
-        })
-    }
-}
-
-/// The tree of `(name, item)`. Siblings keep the order they first appear in, so a sorted list
-/// stays sorted.
-pub(super) fn build<'a, T>(items: impl IntoIterator<Item = (&'a str, T)>) -> Vec<Node<'a, T>> {
-    let mut roots = Vec::new();
-    for (name, item) in items {
-        insert(&mut roots, name, 0, item);
-    }
-    roots
-}
-
-/// Puts `item` into `nodes`, for the part of the name `full` that starts at `start`.
-fn insert<'a, T>(nodes: &mut Vec<Node<'a, T>>, full: &'a str, start: usize, item: T) {
-    let rest = &full[start..];
-    let Some(slash) = rest.find('/') else {
-        nodes.push(Node::Leaf { name: rest, item });
-        return;
-    };
-    let name = &rest[..slash];
-    let existing = nodes
-        .iter()
-        .position(|node| matches!(node, Node::Folder(folder) if folder.name == name));
-    let index = existing.unwrap_or_else(|| {
-        nodes.push(Node::Folder(Folder {
-            name,
-            path: &full[..start + slash],
-            children: Vec::new(),
-        }));
-        nodes.len() - 1
-    });
-    if let Node::Folder(folder) = &mut nodes[index] {
-        insert(&mut folder.children, full, start + slash + 1, item);
-    }
-}
-
-/// What a branch's row needs from the tree.
-#[derive(Clone, Copy)]
-pub(super) struct LeafRow<'a> {
-    /// The last part of the branch's name: its folders are shown above it.
-    pub name: &'a str,
-    pub indent: f32,
-}
-
-/// How to show a tree.
-pub(super) struct TreeView {
-    /// Identifies the tree among those of all repositories.
-    pub id: Id,
-    /// While a filter is on, every folder with a match is open and stays as it was saved.
-    pub filtering: bool,
-    /// Where the tree starts.
-    pub indent: f32,
-}
-
-/// Shows the rows of a tree, with `leaf` drawing the branches. A folder with a branch for which
-/// `is_head` holds stands out, so that a collapsed tree still shows where HEAD is.
-pub(super) fn show<'a, T>(
-    ui: &mut Ui,
-    nodes: &[Node<'a, T>],
-    view: &TreeView,
-    is_head: &impl Fn(&T) -> bool,
-    leaf: &mut impl FnMut(&mut Ui, LeafRow<'a>, &T),
-) {
-    for node in nodes {
-        match node {
-            Node::Leaf { name, item } => {
-                // A row scrolled out of view only takes its room: with hundreds of branches
-                // in an open folder, drawing each one on every frame adds up.
-                let size = vec2(ui.available_width(), ROW_H);
-                if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size)) {
-                    ui.allocate_exact_size(size, Sense::hover());
-                    continue;
-                }
-                let row = LeafRow {
-                    name,
-                    indent: view.indent,
-                };
-                leaf(ui, row, item);
-            }
-            Node::Folder(folder) => {
-                let id = view.id.with(folder.path);
-                let saved = ui
-                    .data_mut(|d| d.get_persisted::<bool>(id))
-                    .unwrap_or(false);
-                let open = view.filtering || saved;
-                let resp = folder_row(ui, folder, view.indent, open, folder.any(is_head));
-                let toggled = resp.clicked() && !view.filtering;
-                if toggled {
-                    // Only open folders are kept: collapsed is what a folder starts as.
-                    ui.data_mut(|d| {
-                        if saved {
-                            d.remove::<bool>(id);
-                        } else {
-                            d.insert_persisted(id, true);
-                        }
-                    });
-                }
-                if open != toggled {
-                    let inner = TreeView {
-                        id: view.id,
-                        filtering: view.filtering,
-                        indent: view.indent + INDENT,
-                    };
-                    show(ui, &folder.children, &inner, is_head, leaf);
-                }
-            }
+impl Entry {
+    pub fn depth(&self) -> usize {
+        match self {
+            Entry::Folder { depth, .. } | Entry::Branch { depth, .. } => *depth,
         }
     }
 }
 
-/// A folder: chevron where its branches have their icon, name, how many branches it holds.
-fn folder_row<T>(
-    ui: &mut Ui,
-    folder: &Folder<'_, T>,
-    indent: f32,
-    open: bool,
-    has_head: bool,
-) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-    let painter = ui.painter_at(rect);
-    if resp.hovered() {
-        painter.rect_filled(rect, 0.0, t.hover);
+#[derive(Default)]
+struct Node {
+    /// Folders and branches in the order they first appear: sorted names stay sorted.
+    children: Vec<Child>,
+}
+
+enum Child {
+    Folder(String, Node),
+    Branch(usize, String),
+}
+
+/// The rows for `names`, a folder before what it holds. Without `folders`, every name is a
+/// branch of its own at the top.
+pub(super) fn entries(names: &[&str], folders: bool) -> Vec<Entry> {
+    if !folders {
+        return names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| Entry::Branch {
+                index,
+                name: (*name).to_owned(),
+                depth: 0,
+            })
+            .collect();
     }
-    let y = rect.center().y;
-    icons::paint(
-        ui,
-        Rect::from_center_size(pos2(rect.left() + 34.0 + indent, y), vec2(14.0, 14.0)),
-        if open {
-            "chevron-down"
-        } else {
-            "chevron-right"
-        },
-        12.0,
-        if has_head { t.accent } else { t.text_faint },
-    );
-    let count = painter.text(
-        pos2(rect.right() - 10.0, y),
-        Align2::RIGHT_CENTER,
-        folder.leaves().to_string(),
-        theme::medium(11.0),
-        t.text_faint,
-    );
-    let font = if has_head {
-        theme::semibold(12.5)
-    } else {
-        egui::FontId::proportional(12.5)
+    let mut root = Node::default();
+    for (index, name) in names.iter().enumerate() {
+        let mut parts: Vec<&str> = name.split('/').filter(|p| !p.is_empty()).collect();
+        let Some(leaf) = parts.pop() else { continue };
+        insert(&mut root, &parts, index, leaf);
+    }
+    let mut out = Vec::new();
+    flatten(&root, "", 0, &mut out);
+    out
+}
+
+/// Puts branch `index` (`leaf`) into `node`, in the folders `parts`, making the ones missing.
+fn insert(node: &mut Node, parts: &[&str], index: usize, leaf: &str) {
+    let Some((first, rest)) = parts.split_first() else {
+        node.children.push(Child::Branch(index, leaf.to_owned()));
+        return;
     };
-    painter
-        .with_clip_rect(rect.with_max_x(count.left() - 6.0))
-        .text(
-            pos2(rect.left() + 48.0 + indent, y),
-            Align2::LEFT_CENTER,
-            folder.name,
-            font,
-            t.text,
-        );
-    resp
+    let at = node
+        .children
+        .iter()
+        .position(|c| matches!(c, Child::Folder(n, _) if n == first));
+    let at = at.unwrap_or_else(|| {
+        node.children
+            .push(Child::Folder((*first).to_owned(), Node::default()));
+        node.children.len() - 1
+    });
+    if let Some(Child::Folder(_, inner)) = node.children.get_mut(at) {
+        insert(inner, rest, index, leaf);
+    }
+}
+
+/// Folders first, then the branches loose at this level, each in the order they came.
+fn flatten(node: &Node, parent: &str, depth: usize, out: &mut Vec<Entry>) {
+    let folders = node
+        .children
+        .iter()
+        .filter(|c| matches!(c, Child::Folder(..)));
+    let branches = node
+        .children
+        .iter()
+        .filter(|c| matches!(c, Child::Branch(..)));
+    for child in folders.chain(branches) {
+        match child {
+            Child::Folder(name, inner) => {
+                let path = if parent.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{parent}/{name}")
+                };
+                out.push(Entry::Folder {
+                    path: path.clone(),
+                    name: name.clone(),
+                    depth,
+                    count: count(inner),
+                });
+                flatten(inner, &path, depth + 1, out);
+            }
+            Child::Branch(index, name) => out.push(Entry::Branch {
+                index: *index,
+                name: name.clone(),
+                depth,
+            }),
+        }
+    }
+}
+
+fn count(node: &Node) -> usize {
+    node.children
+        .iter()
+        .map(|c| match c {
+            Child::Folder(_, inner) => count(inner),
+            Child::Branch(..) => 1,
+        })
+        .sum()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn leaf(name: &str, item: u32) -> Node<'_, u32> {
-        Node::Leaf { name, item }
-    }
-
-    fn folder<'a>(name: &'a str, path: &'a str, children: Vec<Node<'a, u32>>) -> Node<'a, u32> {
-        Node::Folder(Folder {
-            name,
-            path,
-            children,
-        })
-    }
-
-    fn only_folder<'a, 'b>(nodes: &'b [Node<'a, u32>]) -> Option<&'b Folder<'a, u32>> {
-        match nodes {
-            [Node::Folder(folder)] => Some(folder),
-            _ => None,
-        }
-    }
-
     #[test]
-    fn names_without_a_slash_stay_flat() {
+    fn folders_from_slashes_recursively() {
+        let names = [
+            "docs",
+            "feature/login/form",
+            "feature/login/page",
+            "feature/search",
+            "main",
+        ];
+        let tree = entries(&names, true);
+        let rows: Vec<(usize, &str)> = tree
+            .iter()
+            .map(|e| match e {
+                Entry::Folder { name, depth, .. } | Entry::Branch { name, depth, .. } => {
+                    (*depth, name.as_str())
+                }
+            })
+            .collect();
         assert_eq!(
-            build([("main", 1), ("dev", 2)]),
-            vec![leaf("main", 1), leaf("dev", 2)]
-        );
-    }
-
-    #[test]
-    fn no_branches_make_no_nodes() {
-        assert_eq!(build::<u32>([]), vec![]);
-    }
-
-    #[test]
-    fn a_shared_prefix_becomes_one_folder() {
-        assert_eq!(
-            build([("ci/coverage", 1), ("ci/hardening", 2)]),
-            vec![folder(
-                "ci",
-                "ci",
-                vec![leaf("coverage", 1), leaf("hardening", 2)]
-            )]
-        );
-    }
-
-    #[test]
-    fn folders_nest_and_know_their_whole_path() {
-        assert_eq!(
-            build([("docs/accuracy/gearbox", 1)]),
-            vec![folder(
-                "docs",
-                "docs",
-                vec![folder(
-                    "accuracy",
-                    "docs/accuracy",
-                    vec![leaf("gearbox", 1)]
-                )]
-            )]
-        );
-    }
-
-    #[test]
-    fn siblings_keep_the_order_they_first_appear_in() {
-        assert_eq!(
-            build([("chore/a", 1), ("main", 2), ("t3/b", 3)]),
-            vec![
-                folder("chore", "chore", vec![leaf("a", 1)]),
-                leaf("main", 2),
-                folder("t3", "t3", vec![leaf("b", 3)]),
+            rows,
+            [
+                (0, "feature"),
+                (1, "login"),
+                (2, "form"),
+                (2, "page"),
+                (1, "search"),
+                (0, "docs"),
+                (0, "main"),
             ]
         );
-    }
-
-    #[test]
-    fn a_folder_collects_names_that_are_not_next_to_each_other() {
+        let feature = entries(&names, true).into_iter().next();
         assert_eq!(
-            build([("ci/a", 1), ("main", 2), ("ci/b", 3)]),
-            vec![
-                folder("ci", "ci", vec![leaf("a", 1), leaf("b", 3)]),
-                leaf("main", 2),
-            ]
+            feature,
+            Some(Entry::Folder {
+                path: "feature".into(),
+                name: "feature".into(),
+                depth: 0,
+                count: 3
+            })
         );
-    }
-
-    #[test]
-    fn folders_of_the_same_name_in_different_places_stay_apart() {
-        assert_eq!(
-            build([("a/x/1", 1), ("b/x/2", 2)]),
-            vec![
-                folder("a", "a", vec![folder("x", "a/x", vec![leaf("1", 1)])]),
-                folder("b", "b", vec![folder("x", "b/x", vec![leaf("2", 2)])]),
-            ]
+        // Off: the names as they are.
+        assert!(
+            entries(&names, false)
+                .iter()
+                .all(|e| matches!(e, Entry::Branch { depth: 0, .. }))
         );
-    }
-
-    #[test]
-    fn a_folder_counts_the_branches_at_any_depth() {
-        let tree = build([("docs/a", 1), ("docs/deep/b", 2), ("docs/deep/c", 3)]);
-        assert_eq!(only_folder(&tree).map(Folder::leaves), Some(3));
-    }
-
-    #[test]
-    fn a_folder_finds_a_branch_at_any_depth() {
-        let tree = build([("docs/a", 1), ("docs/deep/b", 2)]);
-        let has = |wanted: u32| only_folder(&tree).map(|f| f.any(&|item| *item == wanted));
-        assert_eq!(has(2), Some(true));
-        assert_eq!(has(9), Some(false));
     }
 }
